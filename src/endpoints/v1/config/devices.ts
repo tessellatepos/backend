@@ -1,5 +1,5 @@
 import express from "express";
-import { Request, Response, Router } from "express";
+import { Request, RequestHandler, Response, Router } from "express";
 import { Logger } from "tslog";
 import {
     createConfigDevice,
@@ -40,6 +40,21 @@ export const PAIR_REQUEST_MAX = 20;
 export const PAIR_REFRESH_MAX = 20;
 /** Approvals a client IP may make (PUT /pair-device/:code) per window. */
 export const PAIR_APPROVE_MAX = 30;
+
+/**
+ * The pairing limits count per client IP, so an e2e suite that pairs dozens of
+ * tills from one address would trip them. PAIRING_RATE_LIMIT=off (read on every
+ * request) turns them off; only test stacks set it.
+ * @param limiter the limiter to count against
+ * @returns a middleware that applies the limiter unless it is switched off
+ */
+function pairingRateLimit(limiter: FixedWindowLimiter): RequestHandler {
+    const limited = rateLimit(limiter);
+    return (req, res, next) =>
+        process.env.PAIRING_RATE_LIMIT === "off"
+            ? next()
+            : limited(req, res, next);
+}
 
 // Limits are per process (see FixedWindowLimiter) and keyed by req.ip.
 const requestLimiter = new FixedWindowLimiter(
@@ -100,7 +115,7 @@ configDeviceRouter.get("/", requireScope("devices:read"), async (req, res) => {
 
 configDeviceRouter.get(
     "/pair-device/",
-    rateLimit(requestLimiter),
+    pairingRateLimit(requestLimiter),
     async (req: Request, res: Response) => {
         logger.info(`Received GET request for a new pairing device`);
         const config = await createConfigDevice();
@@ -110,7 +125,7 @@ configDeviceRouter.get(
 
 configDeviceRouter.get(
     "/pair-device/:pairingCode",
-    rateLimit(refreshLimiter),
+    pairingRateLimit(refreshLimiter),
     async (req: Request, res: Response) => {
         const pairingCode = getParamValue(req.params.pairingCode);
 
@@ -178,7 +193,7 @@ configDeviceRouter.delete(
 
 configDeviceRouter.put(
     "/pair-device/:pairingCode",
-    rateLimit(approveLimiter),
+    pairingRateLimit(approveLimiter),
     async (req: Request, res: Response) => {
         const pairingCode = getParamValue(req.params.pairingCode);
 
@@ -287,7 +302,14 @@ configDeviceRouter.get(
             }
         }
 
-        res.json(config && withoutTokenHash(config));
+        if (!config) {
+            res.status(404).json({
+                message: "Device configuration does not exist.",
+            });
+            return;
+        }
+
+        res.json(withoutTokenHash(config));
     },
 );
 
@@ -321,6 +343,32 @@ configDeviceRouter.post(
     },
 );
 
+/** Fields an admin may change via POST /config/devices/:deviceId. */
+const WRITABLE_DEVICE_FIELDS = ["squareLocation", "customerFacing"] as const;
+
+/** Picks the writable device fields; null if unknown keys, bad types, or empty. */
+function parseDeviceUpdate(
+    body: unknown,
+): { squareLocation?: string | null; customerFacing?: boolean } | null {
+    if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+    const updates: {
+        squareLocation?: string | null;
+        customerFacing?: boolean;
+    } = {};
+    for (const [key, value] of Object.entries(body)) {
+        if (key === "squareLocation") {
+            if (value !== null && typeof value !== "string") return null;
+            updates.squareLocation = value;
+        } else if (key === "customerFacing") {
+            if (typeof value !== "boolean") return null;
+            updates.customerFacing = value;
+        } else {
+            return null;
+        }
+    }
+    return Object.keys(updates).length > 0 ? updates : null;
+}
+
 configDeviceRouter.post(
     "/:deviceId",
     requireScope("devices:admin"),
@@ -334,12 +382,24 @@ configDeviceRouter.post(
             return;
         }
 
-        // The body can carry a pairing code, so it is not logged.
+        const updates = parseDeviceUpdate(req.body);
+        if (!updates) {
+            res.status(400).json({
+                message: `Send one or more of: ${WRITABLE_DEVICE_FIELDS.join(", ")}`,
+            });
+            return;
+        }
+
         logger.info(`Received POST request for device ID: ${deviceId}`);
-        // Never let a request body set or clear the device token hash.
-        const updatedConfig = withoutTokenHash(req.body as IConfigDevice);
+        const existing = await getConfigDeviceByID(deviceId);
+        if (!existing) {
+            res.status(404).json({
+                message: "Device configuration does not exist.",
+            });
+            return;
+        }
         try {
-            await updateConfigDevice(deviceId, updatedConfig);
+            await updateConfigDevice(deviceId, updates);
         } catch (error) {
             // The unique index allows one LOCAL till per location.
             if (isUniqueViolation(error)) {
@@ -351,7 +411,7 @@ configDeviceRouter.post(
             }
             throw error;
         }
-        res.json(updatedConfig);
+        res.json(updates);
     },
 );
 

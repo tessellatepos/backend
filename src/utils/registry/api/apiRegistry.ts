@@ -59,9 +59,15 @@ export class TessellateApiRegistry {
                     next();
                     return;
                 }
-                res.sendFile(filePath, (err) => {
-                    if (err) next();
-                });
+                // With `root`, the dotfile check sees only the file name, so a
+                // plugins folder under a hidden directory (~/.local/...) still works.
+                res.sendFile(
+                    path.basename(filePath),
+                    { root: path.dirname(filePath) },
+                    (err) => {
+                        if (err) next();
+                    },
+                );
             },
         );
 

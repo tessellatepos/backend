@@ -749,16 +749,41 @@ orderRouter.post(
     async (req, res) => {
         const provider = getActiveProvider();
         try {
-            const orderDetails: Order = req.body;
+            const rawBody: unknown = req.body;
 
-            logger.debug("orderDetails created", orderDetails);
-
-            if (!orderDetails || typeof orderDetails !== "object") {
+            if (
+                !rawBody ||
+                typeof rawBody !== "object" ||
+                Array.isArray(rawBody)
+            ) {
                 res.status(400).json({
                     message: "Missing or invalid order details",
                 });
                 return;
             }
+
+            const raw = rawBody as Record<string, unknown>;
+            // Only pick client-supplied order fields; server-owned fields
+            // (id, referenceId, state, tenders, version, totals, timestamps,
+            // createdByCredential) and unknown keys are ignored.
+            const orderDetails: Order = {
+                locationId: raw.locationId as string,
+                lineItems: raw.lineItems as Order["lineItems"],
+                discounts: Array.isArray(raw.discounts)
+                    ? (raw.discounts as Order["discounts"])
+                    : [],
+                ...(raw.taxes !== undefined
+                    ? { taxes: raw.taxes as Order["taxes"] }
+                    : {}),
+                ...(raw.source !== undefined
+                    ? { source: raw.source as Order["source"] }
+                    : {}),
+                ...(raw.customerId !== undefined
+                    ? { customerId: raw.customerId as Order["customerId"] }
+                    : {}),
+            };
+
+            logger.debug("orderDetails created", orderDetails);
 
             if (!Array.isArray(orderDetails.lineItems)) {
                 res.status(400).json({

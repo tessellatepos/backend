@@ -98,6 +98,19 @@ describe("device pairing policy", () => {
         assert.ok(Number(limited.headers.get("retry-after")) >= 1);
     });
 
+    it("answers every code request when PAIRING_RATE_LIMIT=off (test stacks)", async () => {
+        process.env.PAIRING_RATE_LIMIT = "off";
+        try {
+            for (let i = 0; i < PAIR_REQUEST_MAX + 3; i++) {
+                const res = await call("GET", `${DEVICES}/pair-device/`);
+                assert.equal(res.status, 200);
+                deviceIds.push(((await res.json()) as { id: string }).id);
+            }
+        } finally {
+            delete process.env.PAIRING_RATE_LIMIT;
+        }
+    });
+
     it("lets a device complete its pairing with the code, no login", async () => {
         const device = await newDevice();
         const url = `${DEVICES}/pair-device/${device.pairingCode}`;
