@@ -228,7 +228,15 @@ configDeviceRouter.put(
                 codeCreatedAt: null,
                 pairedAt: new Date(),
                 squareLocation: dbConfig.squareLocation,
-                customerFacing: dbConfig.customerFacing,
+                // Only a signed-in approver decides whether the device faces
+                // customers; the device completing its own pairing (no login)
+                // must not be able to set it.
+                customerFacing:
+                    typeof updatedConfig.customerFacing === "boolean" &&
+                    req.principal &&
+                    hasScope(req.principal, "devices:admin")
+                        ? updatedConfig.customerFacing
+                        : dbConfig.customerFacing,
                 deviceHardwareId: updatedConfig.deviceHardwareId,
                 deviceType: updatedConfig.deviceType ?? dbConfig.deviceType,
             };

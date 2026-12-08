@@ -21,6 +21,14 @@ export const DEVICE_SCOPES: readonly Scope[] = [
 ];
 
 /**
+ * What a customer-facing tablet gets: the same till, minus customer records.
+ * Anyone can walk up to it, so it must not read or edit the customer list.
+ */
+export const CUSTOMER_FACING_SCOPES: readonly Scope[] = DEVICE_SCOPES.filter(
+    (scope) => scope !== "customers:read" && scope !== "customers:write",
+);
+
+/**
  * Hashes a device token for storage and lookup. Tokens are 256 random bits,
  * so a fast hash is sufficient.
  * @param token the plaintext token
@@ -91,7 +99,9 @@ export async function resolveDeviceToken(
         kind: "device",
         id: device.id,
         roles: ["device"],
-        scopes: [...DEVICE_SCOPES],
+        scopes: [
+            ...(device.customerFacing ? CUSTOMER_FACING_SCOPES : DEVICE_SCOPES),
+        ],
         location_ids: device.squareLocation ? [device.squareLocation] : "all",
     };
 }
