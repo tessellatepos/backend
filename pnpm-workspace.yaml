@@ -1,0 +1,3 @@
+minimumReleaseAgeExclude:
+    - "@tessellatepos/plugin-sdk@0.0.3-alpha"
+    - "@tessellatepos/sdk@0.0.3-alpha"
