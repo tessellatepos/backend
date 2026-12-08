@@ -6,6 +6,16 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml* ./
 # The just-published sdk packages are younger than pnpm's release-age policy; drop these once they are a day old.
 ENV pnpm_config_verify_deps_before_run=false
 RUN pnpm install --frozen-lockfile --ignore-scripts '--config.minimumReleaseAgeExclude=@tessellatepos/*'
+# Nightly images (PRs, main) swap in exact nightly @tessellatepos builds from
+# GitHub Packages; release images keep package.json's pins. The token is a
+# build secret and the .npmrc is removed in the same layer.
+ARG TESSELLATE_NIGHTLY=
+RUN --mount=type=secret,id=npm_token \
+    if [ -n "$TESSELLATE_NIGHTLY" ]; then \
+        printf '@tessellatepos:registry=https://npm.pkg.github.com\n//npm.pkg.github.com/:_authToken=%s\n' "$(cat /run/secrets/npm_token)" > .npmrc && \
+        pnpm add -E $TESSELLATE_NIGHTLY --ignore-scripts '--config.minimumReleaseAgeExclude=@tessellatepos/*' && \
+        rm .npmrc; \
+    fi
 
 COPY tsconfig.json ./
 COPY src ./src
