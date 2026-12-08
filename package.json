@@ -1,6 +1,6 @@
 {
     "name": "@tessellatepos/backend",
-    "version": "0.0.2-alpha",
+    "version": "0.0.3-alpha",
     "author": "Tessellate POS <tessellate@travisfriesen.ca>",
     "license": "AGPL-3.0-only",
     "main": "src/server.ts",
