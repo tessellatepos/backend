@@ -6,6 +6,13 @@ import {
     updateConfigSystem,
 } from "@/services/db/configSystem";
 import { type IConfigSystem } from "@/types/database";
+import {
+    ADMIN_PIN_LENGTH,
+    clearAdminPin,
+    isAdminPinConfigured,
+    isValidAdminPin,
+    setAdminPin,
+} from "@/services/adminPin";
 import { requireScope } from "@/middleware/authenticate";
 import { ITessellateApiRouter } from "@/utils/registry/api/apiRegistry";
 
@@ -43,5 +50,44 @@ configSettingRouter.post(
         const updatedConfig = req.body as IConfigSystem;
         const persistedConfig = await updateConfigSystem(updatedConfig);
         res.json(persistedConfig);
+    },
+);
+
+// The PIN itself is write-only: the API only says whether one is set.
+configSettingRouter.get(
+    "/admin-pin",
+    requireScope("settings:read"),
+    async (req: Request, res: Response) => {
+        res.json({
+            configured: await isAdminPinConfigured(),
+            length: ADMIN_PIN_LENGTH,
+        });
+    },
+);
+
+configSettingRouter.put(
+    "/admin-pin",
+    requireScope("settings:admin"),
+    async (req: Request, res: Response) => {
+        const pin: unknown = req.body?.pin;
+        if (!isValidAdminPin(pin)) {
+            res.status(400).json({
+                message: `PIN must be exactly ${ADMIN_PIN_LENGTH} digits`,
+            });
+            return;
+        }
+        await setAdminPin(pin);
+        logger.info("Admin PIN updated");
+        res.json({ configured: true, length: ADMIN_PIN_LENGTH });
+    },
+);
+
+configSettingRouter.delete(
+    "/admin-pin",
+    requireScope("settings:admin"),
+    async (req: Request, res: Response) => {
+        await clearAdminPin();
+        logger.info("Admin PIN cleared");
+        res.json({ configured: false, length: ADMIN_PIN_LENGTH });
     },
 );

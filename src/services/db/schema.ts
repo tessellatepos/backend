@@ -68,6 +68,19 @@ export const configSystemTable = pgTable("tessellate-system-config", {
 });
 
 /**
+ * The PIN that unlocks settings on a paired device (the mobile app asks the
+ * backend to check it). Single row, id 1. Only a salted scrypt hash is
+ * stored, in services/adminPin.ts format.
+ */
+export const adminPinTable = pgTable("tessellate-admin-pin", {
+    id: integer("id").primaryKey(),
+    pinHash: text("pin_hash").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+        .notNull()
+        .defaultNow(),
+});
+
+/**
  * Owner-managed settings for plugin sign-in methods. `config` is a JSON
  * document (client id and secret, discovery URL, scopes) encrypted with
  * services/crypto.ts; it is never stored or returned in plaintext.
