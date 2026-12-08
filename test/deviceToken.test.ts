@@ -156,7 +156,7 @@ describe("device tokens", () => {
 
     it("withholds customer records from a customer-facing device", async () => {
         const device = await newDevice(true);
-        await updateConfigDevice(device.id, { customer_facing: true });
+        await updateConfigDevice(device.id, { customerFacing: true });
         const token = (await issueDeviceToken(device.id))!;
         const p = await me("/me", token);
         assert.deepEqual(p?.scopes, [...CUSTOMER_FACING_SCOPES]);
