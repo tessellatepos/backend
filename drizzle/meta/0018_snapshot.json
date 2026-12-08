@@ -1,6 +1,6 @@
 {
   "id": "51f1091c-89d3-4287-bed7-a74007b30626",
-  "prevId": "90043215-f5d1-41a7-98d6-0cb1a83d6e35",
+  "prevId": "90ba6b94-60f8-42e0-8328-8c8dba7efe09",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -2114,6 +2114,38 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.tessellate-admin-pin": {
+      "name": "tessellate-admin-pin",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "pin_hash": {
+          "name": "pin_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
         }
       },
       "indexes": {},

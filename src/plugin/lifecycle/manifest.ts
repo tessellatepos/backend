@@ -18,7 +18,7 @@ export async function getManifestList(
     dir: string,
 ): Promise<{ folder: string; manifest: PluginManifest }[]> {
     const pluginFolders = readdirSync(dir, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
+        .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
         .map((entry) => entry.name);
 
     const manifests: { folder: string; manifest: PluginManifest }[] = [];
@@ -69,7 +69,7 @@ async function validateManifest(
 // only protects code we wrote ourselves, not a third-party plugin's
 // manifest. This is host-loader policy, so it lives here rather than in
 // the SDK: it can change independently of the published SDK contract.
-function isPluginManifest(pkg: unknown): pkg is PluginManifest {
+export function isPluginManifest(pkg: unknown): pkg is PluginManifest {
     if (typeof pkg !== "object" || pkg === null) return false;
     const p = pkg as Record<string, unknown>;
 

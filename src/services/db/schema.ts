@@ -464,6 +464,20 @@ export const paymentProcessorSettingsTable = pgTable(
     ],
 );
 
+// Hosts the owner has accepted plugin installs from, beyond the built-in
+// allowlist, and the access token saved for each. `token_encrypted` is
+// encrypted with services/crypto.ts and never returned by the API.
+export const pluginHostsTable = pgTable("tessellate-plugin-hosts", {
+    host: varchar("host", { length: 255 }).primaryKey(),
+    trusted: boolean("trusted").notNull().default(false),
+    token_encrypted: text("token_encrypted"),
+    accepted_by: varchar("accepted_by", { length: 255 }),
+    accepted_at: timestamp("accepted_at", { withTimezone: true }),
+    updated_at: timestamp("updated_at", { withTimezone: true })
+        .defaultNow()
+        .notNull(),
+});
+
 // ---------------------------------------------------------------------------
 // better-auth tables
 //

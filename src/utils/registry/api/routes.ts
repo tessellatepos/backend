@@ -14,6 +14,7 @@ import { locationsv1Endpoint } from "@/endpoints/v1/locations";
 import { ordersv1Endpoint } from "@/endpoints/v1/orders";
 import { paymentsv1Endpoint } from "@/endpoints/v1/payments";
 import { pluginsv1Endpoint } from "@/endpoints/v1/plugins";
+import { pluginInstallv1Endpoint } from "@/endpoints/v1/pluginInstall";
 import { squarev1Endpoint } from "@/endpoints/v1/square";
 import { setupv1Endpoint } from "@/endpoints/v1/setup";
 import { authv1Endpoint } from "@/endpoints/v1/auth";
@@ -46,6 +47,7 @@ export const routes: ITessellateApiRouter[] = [
     ordersv1Endpoint,
     paymentsv1Endpoint,
     pluginsv1Endpoint,
+    pluginInstallv1Endpoint,
     squarev1Endpoint,
     setupv1Endpoint,
     usersv1Endpoint,
