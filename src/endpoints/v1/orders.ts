@@ -37,6 +37,7 @@ import {
     toInvoiceView,
     type GatewayCaller,
 } from "@/services/onlineOrders";
+import { staffIdempotency } from "@/middleware/staffIdempotency";
 import { bigintReplacer, PHYSICAL_TENDER_TYPES } from "@tessellatepos/sdk";
 import type { Money, Order, OrderState, TenderType } from "@tessellatepos/sdk";
 import { hooks, events } from "@tessellatepos/plugin-sdk/server";
@@ -760,6 +761,7 @@ orderRouter.post(
     "/create",
     requireScope("orders:write"),
     requireLocation((req) => req.body?.locationId),
+    staffIdempotency,
     async (req, res) => {
         const provider = getActiveProvider();
         try {
