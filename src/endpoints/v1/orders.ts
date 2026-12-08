@@ -16,6 +16,7 @@ import {
 import { getCustomer } from "@/services/customers";
 import {
     InvalidCursorError,
+    getOrderByAnyId,
     insertOrder,
     listOrdersByCredential,
     listPhysicalOrders,
@@ -115,6 +116,15 @@ function parseQueryDate(raw: unknown): Date | null | "invalid" {
     if (typeof raw !== "string") return "invalid";
     const parsed = new Date(raw);
     return Number.isNaN(parsed.getTime()) ? "invalid" : parsed;
+}
+
+function parseOptionalQueryString(
+    raw: unknown,
+): string | undefined | "invalid" {
+    if (raw === undefined) return undefined;
+    if (typeof raw !== "string") return "invalid";
+    const trimmed = raw.trim();
+    return trimmed || undefined;
 }
 
 /**
@@ -442,10 +452,11 @@ orderRouter.get(
     async (req: Request, res: Response) => {
         try {
             const principal = req.principal!;
-            const rawLocation =
-                typeof req.query.location_id === "string"
-                    ? req.query.location_id.trim()
-                    : "";
+            const rawLocation = parseOptionalQueryString(req.query.location_id);
+            if (rawLocation === "invalid") {
+                res.status(400).json({ message: "Invalid location_id" });
+                return;
+            }
             const locationId =
                 rawLocation && rawLocation !== "all" ? rawLocation : undefined;
             if (
@@ -457,16 +468,18 @@ orderRouter.get(
                 return;
             }
 
-            const rawDevice =
-                typeof req.query.device_id === "string"
-                    ? req.query.device_id.trim()
-                    : "";
-            const deviceId = rawDevice || undefined;
+            const rawDevice = parseOptionalQueryString(req.query.device_id);
+            if (rawDevice === "invalid") {
+                res.status(400).json({ message: "Invalid device_id" });
+                return;
+            }
+            const deviceId = rawDevice;
 
-            const rawTender =
-                typeof req.query.tender_type === "string"
-                    ? req.query.tender_type.trim()
-                    : "";
+            const rawTender = parseOptionalQueryString(req.query.tender_type);
+            if (rawTender === "invalid") {
+                res.status(400).json({ message: "Invalid tender_type" });
+                return;
+            }
             let tenderType: TenderType | undefined;
             if (rawTender) {
                 if (!PHYSICAL_TENDER_TYPES.includes(rawTender as TenderType)) {
@@ -476,10 +489,11 @@ orderRouter.get(
                 tenderType = rawTender as TenderType;
             }
 
-            const rawState =
-                typeof req.query.state === "string"
-                    ? req.query.state.trim()
-                    : "";
+            const rawState = parseOptionalQueryString(req.query.state);
+            if (rawState === "invalid") {
+                res.status(400).json({ message: "Invalid state" });
+                return;
+            }
             let state: OrderState | undefined;
             if (rawState) {
                 if (!VALID_ORDER_STATES.includes(rawState as OrderState)) {
@@ -1008,6 +1022,7 @@ orderRouter.post(
 
             const requestDeviceId =
                 resolveRequestDeviceId(req, order.source?.name) ??
+                order.deviceId ??
                 terminalDeviceId;
 
             if (status === "COMPLETED") {
@@ -1057,7 +1072,7 @@ orderRouter.post(
                 return;
             }
 
-            if (requestDeviceId && order.referenceId) {
+            if (!order.deviceId && requestDeviceId && order.referenceId) {
                 await updateOrder(order.referenceId, {
                     deviceId: requestDeviceId,
                 });
@@ -1114,22 +1129,27 @@ orderRouter.get(
                         requestDeviceId,
                     );
                 }
+                const eventLocationId =
+                    paidOrder?.locationId ??
+                    (await getOrderByAnyId(req.params.orderId))?.locationId;
                 emitPaymentStatusEvent({
                     type: "payment_status",
                     payload: {
                         orderId: req.params.orderId,
-                        locationId: paidOrder?.locationId,
+                        locationId: eventLocationId,
                         status: "COMPLETED",
                         paymentMethod: "TERMINAL",
                     },
                 });
-                emitDatabaseEvent({
-                    type: "order_updated",
-                    payload: {
-                        orderId: req.params.orderId,
-                        locationId: paidOrder?.locationId,
-                    },
-                });
+                if (eventLocationId) {
+                    emitDatabaseEvent({
+                        type: "order_updated",
+                        payload: {
+                            orderId: req.params.orderId,
+                            locationId: eventLocationId,
+                        },
+                    });
+                }
 
                 // EVENT: paymentCompleted — plugins react (non-blocking)
                 if (paidOrder) {

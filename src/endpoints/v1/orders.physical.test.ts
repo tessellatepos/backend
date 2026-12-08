@@ -394,6 +394,34 @@ describe("physical transactions (GET /orders/physical & device_id)", () => {
             (await call("GET", "/orders/physical?to=not-a-date")).status,
             400,
         );
+        assert.equal(
+            (
+                await call(
+                    "GET",
+                    "/orders/physical?location_id=L1&location_id=L2",
+                )
+            ).status,
+            400,
+        );
+        assert.equal(
+            (await call("GET", "/orders/physical?device_id=a&device_id=b"))
+                .status,
+            400,
+        );
+        assert.equal(
+            (
+                await call(
+                    "GET",
+                    "/orders/physical?tender_type=CASH&tender_type=CARD",
+                )
+            ).status,
+            400,
+        );
+        assert.equal(
+            (await call("GET", "/orders/physical?state=OPEN&state=COMPLETED"))
+                .status,
+            400,
+        );
     });
 
     it("paginates newest first with keyset cursor", async () => {
@@ -493,6 +521,22 @@ describe("physical transactions (GET /orders/physical & device_id)", () => {
         );
         assert.equal(termCheckout.status, 200);
 
+        // 5. Create as device principal, then checkout without body.deviceId:
+        // must preserve the originating till's device_id.
+        const preserveOrder = await call(
+            "POST",
+            "/orders/create",
+            makeOrderBody("L1"),
+            { kind: "device", id: "dev-origin", locationIds: ["L1"] },
+        );
+        assert.equal(preserveOrder.status, 200);
+        const preserveCheckout = await call(
+            "POST",
+            `/orders/${preserveOrder.body.referenceId}/checkout`,
+            {},
+        );
+        assert.equal(preserveCheckout.status, 200);
+
         const list = await call("GET", "/orders/physical?location_id=L1");
         assert.equal(list.status, 200);
         const byRef = new Map(
@@ -507,5 +551,6 @@ describe("physical transactions (GET /orders/physical & device_id)", () => {
         assert.equal(byRef.get(createdAsDevice.body.referenceId), "dev-auth");
         assert.equal(byRef.get(cashOrder.body.referenceId), "dev-cash");
         assert.equal(byRef.get(termOrder.body.referenceId), "dev-term");
+        assert.equal(byRef.get(preserveOrder.body.referenceId), "dev-origin");
     });
 });
