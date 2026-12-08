@@ -59,11 +59,14 @@ export function assertPluginApiRouteNamespace(
     pluginName: string,
     route: string,
     pagePaths: string[] = [],
+    access: PluginApiAccess = "staff",
 ): void {
     assertPluginApiRouteDoesNotCollide(pluginName, route, pagePaths);
-    if (!route.startsWith("/api/")) {
-        console.warn(
-            `[tessellate] Plugin "${pluginName}" API route "${route}" is deprecated outside /api/; move it under /api/ to avoid future conflicts.`,
+    // Staff routes share /plugins/<name>/ with pages and assets, so they live
+    // under /api/. Member routes are served at /member/<name>/ and are exempt.
+    if (access !== "member" && !route.startsWith("/api/")) {
+        throw new Error(
+            `Plugin "${pluginName}" API route "${route}" must be under /api/ (served at /plugins/${pluginName}/api/...).`,
         );
     }
 }
@@ -164,7 +167,12 @@ export class TessellatePluginApiRegistry {
         permissions: PluginPermissionProvider,
         pagePaths: string[] = [],
     ) {
-        assertPluginApiRouteNamespace(pluginName, mount.route, pagePaths);
+        assertPluginApiRouteNamespace(
+            pluginName,
+            mount.route,
+            pagePaths,
+            mount.access ?? "staff",
+        );
         this.routes.push({
             pluginName,
             access: mount.access ?? "staff",

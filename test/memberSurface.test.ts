@@ -223,7 +223,7 @@ describe("member routes", () => {
         registry.register(
             "tab",
             {
-                route: "/staff-only",
+                route: "/api/staff-only",
                 method: PluginApiMethod.GET,
                 handler: () => ({ body: { staff: true } }),
             },
@@ -279,12 +279,15 @@ describe("member routes", () => {
 
     it("never serves a staff route on the member surface, or the reverse", async () => {
         assert.equal(
-            (await get("/member/tab/staff-only", memberOf("tab"))).status,
+            (await get("/member/tab/api/staff-only", memberOf("tab"))).status,
             404,
         );
         // A member route is not reachable at the staff path either.
         assert.equal((await get("/plugins/tab/balance", staff)).status, 404);
-        assert.equal((await get("/plugins/tab/staff-only", staff)).status, 200);
+        assert.equal(
+            (await get("/plugins/tab/api/staff-only", staff)).status,
+            200,
+        );
     });
 
     it("answers /auth/me from the session and keeps /auth for the host", async () => {

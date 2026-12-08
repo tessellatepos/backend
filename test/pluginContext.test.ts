@@ -27,7 +27,7 @@ async function dispatch(principal: Principal | null) {
         "acme",
         {
             method: "GET",
-            route: "/who",
+            route: "/api/who",
             handler: async (_req, ctx) => ({
                 body: { principal: ctx.principal },
             }),
@@ -45,7 +45,7 @@ async function dispatch(principal: Principal | null) {
         {
             params: { pluginName: "acme" },
             method: "GET",
-            path: "/who",
+            path: "/api/who",
             query: {},
             body: {},
             principal,

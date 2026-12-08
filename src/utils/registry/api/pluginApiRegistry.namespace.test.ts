@@ -1,4 +1,4 @@
-import { describe, it, mock } from "node:test";
+import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
     PluginApiMethod,
@@ -29,23 +29,26 @@ function route(path: string): PluginApiMountDefinition {
 }
 
 describe("plugin API route namespace", () => {
-    it("allows legacy API routes but warns once to recommend /api/", () => {
+    it("rejects staff API routes outside /api/ but allows member routes", () => {
         const api = new TessellatePluginApiRegistry(
             new TessellatePluginDatabaseRegistry(),
         );
-        const warn = mock.method(console, "warn");
-        try {
-            assert.doesNotThrow(() =>
+
+        assert.throws(
+            () =>
                 api.register("p", route("/who"), noPermissions, ["customers"]),
-            );
-            assert.equal(warn.mock.callCount(), 1);
-            assert.match(
-                String(warn.mock.calls[0].arguments[0]),
-                /move it under \/api\//,
-            );
-        } finally {
-            mock.restoreAll();
-        }
+            /must be under \/api\//,
+        );
+        assert.doesNotThrow(() =>
+            api.register("p", route("/api/who"), noPermissions, ["customers"]),
+        );
+        assert.doesNotThrow(() =>
+            api.register(
+                "p",
+                { ...route("/auth/me"), access: "member" },
+                noPermissions,
+            ),
+        );
     });
 
     it("rejects API routes that collide with declared pages", () => {
