@@ -122,12 +122,6 @@ const OWNER_MANAGER = (
     >,
 ) => row("401", "allow", "allow", "403", "403", "403", "401", "401", extra);
 
-const OWNER_MANAGER_CASHIER = (
-    extra?: Partial<
-        Pick<MatrixRow, "probeMethod" | "probePath" | "body" | "allow500">
-    >,
-) => row("401", "allow", "allow", "allow", "403", "403", "401", "401", extra);
-
 const OWNER_MANAGER_CASHIER_DEVICE = (
     extra?: Partial<
         Pick<MatrixRow, "probeMethod" | "probePath" | "body" | "allow500">
@@ -369,12 +363,11 @@ const AUTHZ_MATRIX: Record<string, MatrixRow> = {
         OWNER_ONLY(),
     "GET /api/v1/payments/orders": OWNER_MANAGER(),
     "GET /api/v1/payments/orders/:orderId": OWNER_MANAGER(),
-    // DECISION: payments:write is held by owner, manager, cashier (not viewer or
-    // device), so cashiers can create/cancel invoices on orders. Confirm whether
-    // invoicing should remain open to cashiers or require manager/owner.
-    "POST /api/v1/payments/orders/:orderId/invoice": OWNER_MANAGER_CASHIER(),
-    "POST /api/v1/payments/orders/:orderId/invoice/cancel":
-        OWNER_MANAGER_CASHIER(),
+    // Invoicing is manager-level: it needs payments:read, which cashiers lack.
+    "POST /api/v1/payments/orders/:orderId/invoice": OWNER_MANAGER(),
+    "POST /api/v1/payments/orders/:orderId/invoice/cancel": OWNER_MANAGER(),
+    "POST /api/v1/payments/orders/:orderId/cancel":
+        OWNER_MANAGER_CASHIER_DEVICE(),
 
     // ── /api/v1/plugins-discovery ───────────────────────────────────────────
     "GET /api/v1/plugins-discovery/": PUBLIC_INTERNAL(),

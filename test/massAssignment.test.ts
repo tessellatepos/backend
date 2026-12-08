@@ -125,6 +125,7 @@ const WRITE_ROUTE_COVERAGE: Record<string, string> = {
     "POST /api/v1/payments/orders/:orderId/invoice":
         "tested: z.strictObject -> 400",
     "POST /api/v1/payments/orders/:orderId/invoice/cancel": "no-body",
+    "POST /api/v1/payments/orders/:orderId/cancel": "no-body",
     // /api/v1/plugins-install
     "POST /api/v1/plugins-install/zip": "raw-binary (application/zip)",
     "POST /api/v1/plugins-install/url":
