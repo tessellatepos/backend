@@ -51,7 +51,8 @@ export const PAIR_APPROVE_MAX = 30;
 function pairingRateLimit(limiter: FixedWindowLimiter): RequestHandler {
     const limited = rateLimit(limiter);
     return (req, res, next) =>
-        process.env.PAIRING_RATE_LIMIT === "off"
+        process.env.PAIRING_RATE_LIMIT === "off" &&
+        process.env.NODE_ENV !== "production"
             ? next()
             : limited(req, res, next);
 }

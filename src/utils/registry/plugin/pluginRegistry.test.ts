@@ -1,7 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import type { PluginManifest } from "@tessellatepos/plugin-sdk";
+import {
+    PluginApiMethod,
+    type PluginManifest,
+} from "@tessellatepos/plugin-sdk";
 import { events, hooks } from "@tessellatepos/plugin-sdk/server";
+import { isPluginManifest } from "@/plugin/lifecycle/manifest";
 import { Plugin } from "@/plugin/plugin";
 import { TessellatePluginRegistry } from "./pluginRegistry";
 
@@ -103,6 +107,81 @@ describe("permission-filtered dispatch", () => {
                 ["customer", "existingId"],
                 ["customer", "existingId"],
             ],
+        );
+    });
+});
+
+describe("manifest pagePaths collision checks", () => {
+    const baseManifest = {
+        name: "loyalty",
+        version: "1.0.0",
+        main: "dist/index.js",
+        engines: { tessellate: "0.0.3-alpha" },
+        tessellate: {
+            permissions: [],
+            pagePaths: ["", "customers"],
+        },
+    } satisfies PluginManifest;
+
+    it("rejects a plugin whose legacy API route collides with a manifest pagePath even with no server ui mounts", async () => {
+        const registry = new TessellatePluginRegistry();
+        const plugin = new Plugin(baseManifest, permissions(false));
+        plugin.register("api", {
+            route: "/customers",
+            method: PluginApiMethod.GET,
+            handler: () => ({ body: {} }),
+        });
+
+        await assert.rejects(
+            () => registry.loadPlugin("loyalty", plugin),
+            /collides with its PAGE path "customers"/,
+        );
+        assert.equal(registry.getPlugins().has("loyalty"), false);
+    });
+
+    it("rejects a root legacy API route colliding with an empty-string manifest pagePath", async () => {
+        const registry = new TessellatePluginRegistry();
+        const plugin = new Plugin(baseManifest, permissions(false));
+        plugin.register("api", {
+            route: "/",
+            method: PluginApiMethod.GET,
+            handler: () => ({ body: {} }),
+        });
+
+        await assert.rejects(
+            () => registry.loadPlugin("loyalty", plugin),
+            /collides with its PAGE path ""/,
+        );
+    });
+
+    it("allows /api/ routes alongside declared manifest pagePaths", async () => {
+        const registry = new TessellatePluginRegistry();
+        const plugin = new Plugin(baseManifest, permissions(false));
+        plugin.register("api", {
+            route: "/api/customers",
+            method: PluginApiMethod.GET,
+            handler: () => ({ body: {} }),
+        });
+
+        await registry.loadPlugin("loyalty", plugin);
+        assert.equal(registry.getPlugins().has("loyalty"), true);
+    });
+
+    it("validates tessellate.pagePaths in isPluginManifest", () => {
+        assert.equal(isPluginManifest(baseManifest), true);
+        assert.equal(
+            isPluginManifest({
+                ...baseManifest,
+                tessellate: { permissions: [], pagePaths: "customers" },
+            }),
+            false,
+        );
+        assert.equal(
+            isPluginManifest({
+                ...baseManifest,
+                tessellate: { permissions: [], pagePaths: [123] },
+            }),
+            false,
         );
     });
 });

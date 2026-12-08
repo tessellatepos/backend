@@ -75,10 +75,13 @@ export class TessellatePluginRegistry {
         // Declared gateway scopes and the scopes the mounts use are checked
         // before anything of the plugin is mounted.
         assertGatewayScopes(name, plugin);
-        const pagePaths = plugin
+        const manifestPagePaths =
+            plugin.getManifest().tessellate?.pagePaths ?? [];
+        const uiPagePaths = plugin
             .get("ui")
             .filter((mount) => mount.mount === PluginUIMountPoint.PAGE)
             .map((mount) => mount.path ?? "");
+        const pagePaths = [...new Set([...manifestPagePaths, ...uiPagePaths])];
         for (const mount of plugin.get("api")) {
             assertPluginApiRouteDoesNotCollide(name, mount.route, pagePaths);
         }

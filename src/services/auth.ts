@@ -29,7 +29,10 @@ export const CLIENT_IP_HEADER = "x-tessellate-client-ip";
  * avoided because better-auth then skips its origin checks too.
  */
 function rateLimitEnabled(): boolean {
-    return process.env.AUTH_RATE_LIMIT !== "off";
+    return (
+        process.env.AUTH_RATE_LIMIT !== "off" ||
+        process.env.NODE_ENV === "production"
+    );
 }
 
 type GenericOAuthConfig = Parameters<typeof genericOAuth>[0]["config"];

@@ -111,6 +111,25 @@ describe("device pairing policy", () => {
         }
     });
 
+    it("ignores PAIRING_RATE_LIMIT=off in production", async () => {
+        const prevNodeEnv = process.env.NODE_ENV;
+        process.env.PAIRING_RATE_LIMIT = "off";
+        process.env.NODE_ENV = "production";
+        try {
+            for (let i = 0; i < PAIR_REQUEST_MAX; i++) {
+                const res = await call("GET", `${DEVICES}/pair-device/`);
+                assert.equal(res.status, 200);
+                deviceIds.push(((await res.json()) as { id: string }).id);
+            }
+            const limited = await call("GET", `${DEVICES}/pair-device/`);
+            assert.equal(limited.status, 429);
+        } finally {
+            delete process.env.PAIRING_RATE_LIMIT;
+            if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+            else process.env.NODE_ENV = prevNodeEnv;
+        }
+    });
+
     it("lets a device complete its pairing with the code, no login", async () => {
         const device = await newDevice();
         const url = `${DEVICES}/pair-device/${device.pairingCode}`;

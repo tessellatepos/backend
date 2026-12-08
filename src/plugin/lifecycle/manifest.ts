@@ -111,6 +111,15 @@ export function isPluginManifest(pkg: unknown): pkg is PluginManifest {
         return false;
     }
 
+    const pagePaths = tessellate.pagePaths;
+    if (
+        pagePaths !== undefined &&
+        (!Array.isArray(pagePaths) ||
+            !pagePaths.every((pagePath) => typeof pagePath === "string"))
+    ) {
+        return false;
+    }
+
     return true;
 }
 
