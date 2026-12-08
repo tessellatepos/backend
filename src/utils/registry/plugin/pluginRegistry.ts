@@ -1,6 +1,10 @@
 import { Plugin } from "@/plugin/plugin";
 import { publishGatewayEvent } from "@/gateway/webhooks/dispatch";
-import { TessellatePluginApiRegistry } from "@/utils/registry/api/pluginApiRegistry";
+import {
+    assertPluginApiRouteDoesNotCollide,
+    TessellatePluginApiRegistry,
+} from "@/utils/registry/api/pluginApiRegistry";
+import { PluginUIMountPoint } from "@tessellatepos/plugin-sdk";
 import type { PluginPermissionProvider } from "@tessellatepos/plugin-sdk";
 import type {
     HookContext,
@@ -71,6 +75,13 @@ export class TessellatePluginRegistry {
         // Declared gateway scopes and the scopes the mounts use are checked
         // before anything of the plugin is mounted.
         assertGatewayScopes(name, plugin);
+        const pagePaths = plugin
+            .get("ui")
+            .filter((mount) => mount.mount === PluginUIMountPoint.PAGE)
+            .map((mount) => mount.path ?? "");
+        for (const mount of plugin.get("api")) {
+            assertPluginApiRouteDoesNotCollide(name, mount.route, pagePaths);
+        }
 
         // Sign-in methods first: an id clash with another plugin refuses the
         // whole plugin before anything else of it is mounted.
@@ -120,7 +131,12 @@ export class TessellatePluginRegistry {
         //load plugin api routes
         plugin.get("api").forEach((r) => {
             logger.debug(`Registering Plugin ${name}'s Endpoint: ${r.route}`);
-            this.apiRegistry.register(name, r, plugin.getPermissions());
+            this.apiRegistry.register(
+                name,
+                r,
+                plugin.getPermissions(),
+                pagePaths,
+            );
         });
 
         //create plugin database tables

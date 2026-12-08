@@ -18,8 +18,10 @@ import {
     InvalidCursorError,
     insertOrder,
     listOrdersByCredential,
+    listPhysicalOrders,
     rowToOrder,
     syncOrderFromSquare,
+    updateOrder,
 } from "@/services/db/orders";
 import {
     listOnlinePayments,
@@ -34,10 +36,13 @@ import {
     toInvoiceView,
     type GatewayCaller,
 } from "@/services/onlineOrders";
-import { bigintReplacer } from "@tessellatepos/sdk";
-import type { Money, Order, TenderType } from "@tessellatepos/sdk";
+import { bigintReplacer, PHYSICAL_TENDER_TYPES } from "@tessellatepos/sdk";
+import type { Money, Order, OrderState, TenderType } from "@tessellatepos/sdk";
 import { hooks, events } from "@tessellatepos/plugin-sdk/server";
-import { emitPaymentStatusEvent } from "@/services/websocket/events";
+import {
+    emitDatabaseEvent,
+    emitPaymentStatusEvent,
+} from "@/services/websocket/events";
 import {
     hasScope,
     requireLocation,
@@ -74,6 +79,42 @@ async function isLocalTill(deviceId: unknown): Promise<boolean> {
     if (typeof deviceId !== "string" || !deviceId) return false;
     const device = await getConfigDeviceByID(deviceId);
     return device?.deviceType === "LOCAL";
+}
+
+function parseDeviceIdFromSource(sourceName?: string | null): string | null {
+    if (!sourceName) return null;
+    const match = /From Device:([^\s]+)/.exec(sourceName);
+    const id = match?.[1]?.trim();
+    return id ? id.slice(0, 64) : null;
+}
+
+function resolveRequestDeviceId(
+    req: Request,
+    sourceName?: string | null,
+): string | null {
+    if (req.principal?.kind === "device" && req.principal.id) {
+        return req.principal.id.slice(0, 64);
+    }
+    const bodyDeviceId = (req.body as { deviceId?: unknown } | undefined)
+        ?.deviceId;
+    if (typeof bodyDeviceId === "string" && bodyDeviceId.trim()) {
+        return bodyDeviceId.trim().slice(0, 64);
+    }
+    return parseDeviceIdFromSource(sourceName);
+}
+
+const VALID_ORDER_STATES: readonly OrderState[] = [
+    "OPEN",
+    "COMPLETED",
+    "CANCELED",
+    "DRAFT",
+];
+
+function parseQueryDate(raw: unknown): Date | null | "invalid" {
+    if (raw === undefined || raw === "") return null;
+    if (typeof raw !== "string") return "invalid";
+    const parsed = new Date(raw);
+    return Number.isNaN(parsed.getTime()) ? "invalid" : parsed;
 }
 
 /**
@@ -383,6 +424,121 @@ orderRouter.get(
     },
 );
 
+/**
+ * Lists physical (in-person till) transactions, newest first, with keyset
+ * pagination.
+ *
+ * "Physical" means in-person till orders: created on a till device rather than
+ * by an online gateway credential, without online payment links or invoices,
+ * paid (or pending/canceled) with an in-person tender such as CASH, CARD,
+ * THIRD_PARTY_CARD (including Square Terminal and Mobile Reader), or other
+ * POS tenders. Every order state is returned unless filtered by `state`.
+ *
+ * Declared before `/:orderId` so `"physical"` is never matched as an order id.
+ */
+orderRouter.get(
+    "/physical",
+    requireScope("orders:read"),
+    async (req: Request, res: Response) => {
+        try {
+            const principal = req.principal!;
+            const rawLocation =
+                typeof req.query.location_id === "string"
+                    ? req.query.location_id.trim()
+                    : "";
+            const locationId =
+                rawLocation && rawLocation !== "all" ? rawLocation : undefined;
+            if (
+                locationId &&
+                principal.location_ids !== "all" &&
+                !principal.location_ids.includes(locationId)
+            ) {
+                res.status(403).json({ message: "Forbidden" });
+                return;
+            }
+
+            const rawDevice =
+                typeof req.query.device_id === "string"
+                    ? req.query.device_id.trim()
+                    : "";
+            const deviceId = rawDevice || undefined;
+
+            const rawTender =
+                typeof req.query.tender_type === "string"
+                    ? req.query.tender_type.trim()
+                    : "";
+            let tenderType: TenderType | undefined;
+            if (rawTender) {
+                if (!PHYSICAL_TENDER_TYPES.includes(rawTender as TenderType)) {
+                    res.status(400).json({ message: "Invalid tender_type" });
+                    return;
+                }
+                tenderType = rawTender as TenderType;
+            }
+
+            const rawState =
+                typeof req.query.state === "string"
+                    ? req.query.state.trim()
+                    : "";
+            let state: OrderState | undefined;
+            if (rawState) {
+                if (!VALID_ORDER_STATES.includes(rawState as OrderState)) {
+                    res.status(400).json({ message: "Invalid state" });
+                    return;
+                }
+                state = rawState as OrderState;
+            }
+
+            const from = parseQueryDate(req.query.from);
+            if (from === "invalid") {
+                res.status(400).json({ message: "Invalid from date" });
+                return;
+            }
+            const to = parseQueryDate(req.query.to);
+            if (to === "invalid") {
+                res.status(400).json({ message: "Invalid to date" });
+                return;
+            }
+
+            const parsedPaging = orderListQuerySchema.safeParse({
+                limit: req.query.limit,
+                cursor: req.query.cursor,
+            });
+            if (!parsedPaging.success) {
+                res.status(400).json({ message: "Invalid query" });
+                return;
+            }
+
+            const page = await listPhysicalOrders(
+                {
+                    locationIds: principal.location_ids,
+                    locationId,
+                    deviceId,
+                    tenderType,
+                    state,
+                    from: from ?? undefined,
+                    to: to ?? undefined,
+                },
+                {
+                    limit: parsedPaging.data.limit,
+                    cursor: parsedPaging.data.cursor,
+                },
+            );
+            sendOrder(res, {
+                orders: page.orders,
+                next_cursor: page.nextCursor,
+            });
+        } catch (error) {
+            if (error instanceof InvalidCursorError) {
+                res.status(400).json({ message: "Invalid cursor" });
+                return;
+            }
+            logger.error("Failed to list physical orders", error);
+            res.status(500).json({ message: "Failed to list physical orders" });
+        }
+    },
+);
+
 // Reads one order. The order's own location is checked, as for payments. A
 // gateway credential also has to have created the order.
 orderRouter.get(
@@ -565,6 +721,13 @@ orderRouter.post(
                 sendRefusal(res, outcome);
                 return;
             }
+            emitDatabaseEvent({
+                type: "order_updated",
+                payload: {
+                    orderId: row.referenceId,
+                    locationId: row.locationId,
+                },
+            });
             sendOrder(
                 res,
                 presentOrder(
@@ -676,7 +839,29 @@ orderRouter.post(
 
             if (order !== null && order !== undefined) {
                 logger.debug("Created order:", order.referenceId);
-                await insertOrder(order, undefined, req.gatewayCredential?.id);
+                const requestDeviceId = req.gatewayCredential
+                    ? null
+                    : resolveRequestDeviceId(
+                          req,
+                          order.source?.name ??
+                              modifiedOrderDetails.source?.name,
+                      );
+                if (requestDeviceId) {
+                    order.deviceId = requestDeviceId;
+                }
+                await insertOrder(
+                    order,
+                    undefined,
+                    req.gatewayCredential?.id,
+                    requestDeviceId,
+                );
+                emitDatabaseEvent({
+                    type: "order_created",
+                    payload: {
+                        orderId: order.referenceId ?? order.id ?? "",
+                        locationId: order.locationId,
+                    },
+                });
 
                 // EVENT: orderCreated — plugins react (non-blocking)
                 getPluginRegistry(req).emit(
@@ -745,9 +930,11 @@ orderRouter.post(
             // Only providers with hardware terminals need a paired device; the
             // local provider takes the payment without one.
             let deviceId = "";
+            let terminalDeviceId: string | null = null;
             if (providerInfo[getActiveProviderId()].requiresTerminalDevice) {
                 const terminalDevice = await getPairedDeviceByType("TERMINAL");
                 deviceId = terminalDevice?.squareDeviceId ?? "";
+                terminalDeviceId = terminalDevice?.id ?? null;
                 if (!deviceId) {
                     logger.error(
                         "No Square-paired Terminal device is configured",
@@ -794,10 +981,21 @@ orderRouter.post(
             const status =
                 await provider.getTerminalCheckoutStatus?.(checkoutId);
 
+            const requestDeviceId =
+                resolveRequestDeviceId(req, order.source?.name) ??
+                terminalDeviceId;
+
             if (status === "COMPLETED") {
                 const paidOrder = await provider.fetchOrder(orderId);
                 if (paidOrder) {
-                    await syncOrderFromSquare(paidOrder);
+                    if (requestDeviceId) {
+                        paidOrder.deviceId = requestDeviceId;
+                    }
+                    await syncOrderFromSquare(
+                        paidOrder,
+                        undefined,
+                        requestDeviceId,
+                    );
                 }
                 emitPaymentStatusEvent({
                     type: "payment_status",
@@ -807,6 +1005,10 @@ orderRouter.post(
                         status: "COMPLETED",
                         paymentMethod: "TERMINAL",
                     },
+                });
+                emitDatabaseEvent({
+                    type: "order_updated",
+                    payload: { orderId, locationId: order.locationId },
                 });
 
                 // EVENT: paymentCompleted — plugins react (non-blocking)
@@ -828,6 +1030,12 @@ orderRouter.post(
                         ),
                     );
                 return;
+            }
+
+            if (requestDeviceId && order.referenceId) {
+                await updateOrder(order.referenceId, {
+                    deviceId: requestDeviceId,
+                });
             }
 
             res.status(200).json({ checkoutId, status });
@@ -868,7 +1076,18 @@ orderRouter.get(
             if (status === "COMPLETED") {
                 const paidOrder = await provider.fetchOrder(req.params.orderId);
                 if (paidOrder) {
-                    await syncOrderFromSquare(paidOrder);
+                    const requestDeviceId = resolveRequestDeviceId(
+                        req,
+                        paidOrder.source?.name,
+                    );
+                    if (requestDeviceId) {
+                        paidOrder.deviceId = requestDeviceId;
+                    }
+                    await syncOrderFromSquare(
+                        paidOrder,
+                        undefined,
+                        requestDeviceId,
+                    );
                 }
                 emitPaymentStatusEvent({
                     type: "payment_status",
@@ -877,6 +1096,13 @@ orderRouter.get(
                         locationId: paidOrder?.locationId,
                         status: "COMPLETED",
                         paymentMethod: "TERMINAL",
+                    },
+                });
+                emitDatabaseEvent({
+                    type: "order_updated",
+                    payload: {
+                        orderId: req.params.orderId,
+                        locationId: paidOrder?.locationId,
                     },
                 });
 
@@ -984,7 +1210,18 @@ orderRouter.post(
                 });
                 return;
             }
-            await syncOrderFromSquare(paidOrder);
+            const requestDeviceId = resolveRequestDeviceId(
+                req,
+                paidOrder.source?.name ?? order.source?.name,
+            );
+            if (requestDeviceId) {
+                paidOrder.deviceId = requestDeviceId;
+            }
+            await syncOrderFromSquare(paidOrder, undefined, requestDeviceId);
+            emitDatabaseEvent({
+                type: "order_updated",
+                payload: { orderId, locationId: paidOrder.locationId },
+            });
 
             // EVENT: paymentCompleted — plugins react (non-blocking)
             getPluginRegistry(req).emit(
@@ -1078,7 +1315,14 @@ orderRouter.post(
                 res.status(404).json({ message: "Order not found" });
                 return;
             }
-            await syncOrderFromSquare(order);
+            const requestDeviceId = resolveRequestDeviceId(
+                req,
+                order.source?.name ?? existing?.source?.name,
+            );
+            if (requestDeviceId) {
+                order.deviceId = requestDeviceId;
+            }
+            await syncOrderFromSquare(order, undefined, requestDeviceId);
 
             emitPaymentStatusEvent({
                 type: "payment_status",
@@ -1089,6 +1333,10 @@ orderRouter.post(
                     paymentMethod: "MOBILE_READER",
                     paymentId,
                 },
+            });
+            emitDatabaseEvent({
+                type: "order_updated",
+                payload: { orderId, locationId: order.locationId },
             });
 
             // EVENT: paymentCompleted — plugins react (non-blocking)

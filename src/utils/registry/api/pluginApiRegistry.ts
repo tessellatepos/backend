@@ -29,6 +29,45 @@ interface RegisteredRoute {
     gateway?: GatewayEntry;
 }
 
+export function assertPluginApiRouteDoesNotCollide(
+    pluginName: string,
+    route: string,
+    pagePaths: string[],
+): void {
+    const matcher = match(route);
+    if (
+        /^\/assets(?:\/|$)/.test(route) ||
+        matcher("/assets/__reserved_asset__")
+    ) {
+        throw new Error(
+            `Plugin "${pluginName}" API route "${route}" collides with the reserved assets/ namespace.`,
+        );
+    }
+
+    for (const pagePath of pagePaths) {
+        const normalizedPath = pagePath.replace(/^\/+|\/+$/g, "");
+        const pageUrl = normalizedPath ? `/${normalizedPath}` : "/";
+        if (matcher(pageUrl)) {
+            throw new Error(
+                `Plugin "${pluginName}" API route "${route}" collides with its PAGE path "${pagePath}".`,
+            );
+        }
+    }
+}
+
+export function assertPluginApiRouteNamespace(
+    pluginName: string,
+    route: string,
+    pagePaths: string[] = [],
+): void {
+    assertPluginApiRouteDoesNotCollide(pluginName, route, pagePaths);
+    if (!route.startsWith("/api/")) {
+        console.warn(
+            `[tessellate] Plugin "${pluginName}" API route "${route}" is deprecated outside /api/; move it under /api/ to avoid future conflicts.`,
+        );
+    }
+}
+
 // Builds the PluginServerContext passed to plugin API mount handlers.
 // Provider/cache failures are normalized to the null the SDK promises,
 // rather than throwing through into plugin code that never asked for
@@ -123,7 +162,9 @@ export class TessellatePluginApiRegistry {
         pluginName: string,
         mount: PluginApiMountDefinition,
         permissions: PluginPermissionProvider,
+        pagePaths: string[] = [],
     ) {
+        assertPluginApiRouteNamespace(pluginName, mount.route, pagePaths);
         this.routes.push({
             pluginName,
             access: mount.access ?? "staff",

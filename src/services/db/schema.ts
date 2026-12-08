@@ -194,33 +194,45 @@ export const configProviderTable = pgTable("tessellate-provider-config", {
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
 });
 
-export const ordersTable = pgTable("tessellate-orders", {
-    id: text("id"),
-    locationId: text("location_id").notNull(),
-    referenceId: varchar("reference_id", { length: 255 }).primaryKey(),
-    sourceName: varchar("source_name", { length: 255 }),
-    // Set only for orders created through a gateway credential; these are the
-    // orders the open-order cap counts and the expiry job may cancel.
-    createdByCredential: varchar("created_by_credential", { length: 255 }),
-    // Set once an invoice is sent for the order; invoiced orders never expire.
-    invoicedAt: timestamp("invoiced_at", { withTimezone: true }),
-    customerId: varchar("customer_id", { length: 255 }),
-    lineItems: jsonb("line_items"),
-    taxes: jsonb("taxes"),
-    discounts: jsonb("discounts").notNull(),
-    netAmount: jsonb("net_amount"),
-    roundingAdjustment: jsonb("rounding_adjustment"),
-    tenders: jsonb("tenders"),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
-    state: varchar("state", { length: 20 }),
-    version: integer("version"),
-    totalMoney: jsonb("total_money"),
-    totalTaxMoney: jsonb("total_tax_money"),
-    totalDiscountMoney: jsonb("total_discount_money"),
-    totalTipMoney: jsonb("total_tip_money"),
-    totalServiceChargeMoney: jsonb("total_service_charge_money"),
-});
+export const ordersTable = pgTable(
+    "tessellate-orders",
+    {
+        id: text("id"),
+        locationId: text("location_id").notNull(),
+        referenceId: varchar("reference_id", { length: 255 }).primaryKey(),
+        sourceName: varchar("source_name", { length: 255 }),
+        // The till device that created or took payment for an in-person order.
+        deviceId: varchar("device_id", { length: 64 }),
+        // Set only for orders created through a gateway credential; these are the
+        // orders the open-order cap counts and the expiry job may cancel.
+        createdByCredential: varchar("created_by_credential", { length: 255 }),
+        // Set once an invoice is sent for the order; invoiced orders never expire.
+        invoicedAt: timestamp("invoiced_at", { withTimezone: true }),
+        customerId: varchar("customer_id", { length: 255 }),
+        lineItems: jsonb("line_items"),
+        taxes: jsonb("taxes"),
+        discounts: jsonb("discounts").notNull(),
+        netAmount: jsonb("net_amount"),
+        roundingAdjustment: jsonb("rounding_adjustment"),
+        tenders: jsonb("tenders"),
+        createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
+        updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
+        state: varchar("state", { length: 20 }),
+        version: integer("version"),
+        totalMoney: jsonb("total_money"),
+        totalTaxMoney: jsonb("total_tax_money"),
+        totalDiscountMoney: jsonb("total_discount_money"),
+        totalTipMoney: jsonb("total_tip_money"),
+        totalServiceChargeMoney: jsonb("total_service_charge_money"),
+    },
+    (table) => [
+        index("tessellate_orders_location_created_at").on(
+            table.locationId,
+            table.createdAt.desc(),
+        ),
+        index("tessellate_orders_device_id").on(table.deviceId),
+    ],
+);
 
 export const catalogItemsTable = pgTable("tessellate-catalog-items", {
     id: varchar("id", { length: 255 }).primaryKey(),
