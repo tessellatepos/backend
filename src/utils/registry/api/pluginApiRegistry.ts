@@ -84,6 +84,15 @@ export function buildPluginServerContext(
             requireCustomer();
             return findCustomers(query);
         },
+        // Member lookups arrive with the members feature.
+        members: {
+            get: async () => {
+                throw new Error("Member lookups are not available yet");
+            },
+            find: async () => {
+                throw new Error("Member lookups are not available yet");
+            },
+        },
     };
 }
 

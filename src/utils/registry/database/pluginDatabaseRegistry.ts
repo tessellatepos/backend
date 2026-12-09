@@ -100,7 +100,7 @@ export class TessellatePluginDatabaseRegistry {
                 type = `VARCHAR(${column.length ?? 255})`;
                 break;
             case PluginColumnType.INTEGER:
-                type = column.auto_increment ? "SERIAL" : "INTEGER";
+                type = column.autoIncrement ? "SERIAL" : "INTEGER";
                 break;
             case PluginColumnType.BOOLEAN:
                 type = "BOOLEAN";
