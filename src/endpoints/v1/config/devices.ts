@@ -22,6 +22,7 @@ import { ITessellateApiRouter } from "@/utils/registry/api/apiRegistry";
 import { FixedWindowLimiter, rateLimit } from "@/utils/rateLimiter";
 import { deviceTypeEnum } from "@/services/db/schema";
 import { getActiveProvider } from "@/services/providers";
+import { checkAdminPin, isValidAdminPin } from "@/services/adminPin";
 
 const DEVICE_TYPES = deviceTypeEnum.enumValues;
 /** Types a hardware pairing may set. A LOCAL till has no hardware to pair. */
@@ -53,12 +54,16 @@ const approveLimiter = new FixedWindowLimiter(
     PAIR_APPROVE_MAX,
     PAIRING_WINDOW_MS,
 );
+/** Wrong settings PINs a device may submit per window (keyed by device id). */
+export const PIN_FAILURE_MAX = 5;
+const pinLimiter = new FixedWindowLimiter(PIN_FAILURE_MAX, PAIRING_WINDOW_MS);
 
 /** Clears the pairing rate limits (tests). */
 export function resetPairingLimits(): void {
     requestLimiter.reset();
     refreshLimiter.reset();
     approveLimiter.reset();
+    pinLimiter.reset();
 }
 
 // Pairing policy
@@ -228,9 +233,12 @@ configDeviceRouter.put(
                 deviceType: updatedConfig.deviceType ?? dbConfig.deviceType,
             };
             await updateConfigDevice(dbConfig.id, newConfig);
-            // Returned once: the device's credential for later calls.
-            const token = await issueDeviceToken(dbConfig.id);
-            res.json({ ...newConfig, token });
+            // Keep any token already exchanged via /pair (POST /auth/device-token);
+            // otherwise issue one now for the mobile app's direct pairing call.
+            const token = dbConfig.deviceTokenHash
+                ? undefined
+                : await issueDeviceToken(dbConfig.id);
+            res.json(token ? { ...newConfig, token } : newConfig);
         } else {
             res.status(400).json({
                 message: "Invalid pairing code or device already paired",
@@ -488,5 +496,41 @@ configDeviceRouter.get(
         }
 
         res.status(200).json({ status: deviceCode.status });
+    },
+);
+
+// A paired device checks the settings PIN an admin set in the admin panel.
+// Only the device itself may ask, and only wrong guesses count against it:
+// after PIN_FAILURE_MAX of them it gets 429 until the window passes.
+configDeviceRouter.post(
+    "/:deviceId/verify-pin",
+    requireScope("devices:read"),
+    async (req: Request, res: Response) => {
+        const deviceId = getParamValue(req.params.deviceId);
+        const principal = req.principal;
+        if (principal?.kind !== "device" || principal.id !== deviceId) {
+            res.status(403).json({ message: "Forbidden" });
+            return;
+        }
+        if (pinLimiter.isLimited(principal.id)) {
+            res.setHeader(
+                "Retry-After",
+                pinLimiter.retryAfterSeconds(principal.id),
+            );
+            res.status(429).json({ message: "Too many attempts" });
+            return;
+        }
+        const pin: unknown = req.body?.pin;
+        if (!isValidAdminPin(pin)) {
+            res.status(400).json({ message: "Invalid PIN format" });
+            return;
+        }
+        const result = await checkAdminPin(pin);
+        if (result === "unset") {
+            res.json({ valid: false, configured: false });
+            return;
+        }
+        if (result === "mismatch") pinLimiter.record(principal.id);
+        res.json({ valid: result === "match", configured: true });
     },
 );
