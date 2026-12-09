@@ -95,6 +95,20 @@ describe("sign-in rate limit", () => {
         }
     });
 
+    it("stays on in production even when AUTH_RATE_LIMIT=off", () => {
+        const prevNodeEnv = process.env.NODE_ENV;
+        process.env.AUTH_RATE_LIMIT = "off";
+        process.env.NODE_ENV = "production";
+        try {
+            assert.equal(createAuth().options.rateLimit?.enabled, true);
+        } finally {
+            delete process.env.AUTH_RATE_LIMIT;
+            if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+            else process.env.NODE_ENV = prevNodeEnv;
+            createAuth();
+        }
+    });
+
     it("cannot be dodged by rotating x-forwarded-for with no trusted proxy", async () => {
         const r = await start(false);
         running.push(r);

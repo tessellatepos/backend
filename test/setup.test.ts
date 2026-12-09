@@ -13,10 +13,10 @@ const dbName = `tessellate_setup_${randomUUID().replaceAll("-", "").slice(0, 12)
 const adminUrl = process.env.DATABASE_URL;
 const ADDRESS = {
     country: "CA",
-    address_line_1: "1 Main St",
+    addressLine1: "1 Main St",
     locality: "Winnipeg",
     subdivision: "MB",
-    postal_code: "R3C 1A1",
+    postalCode: "R3C 1A1",
 };
 
 let server: TestApp;
@@ -297,7 +297,7 @@ describe("first-run setup API", () => {
             { name: "S", address: ADDRESS, currency: "ZZZ" },
             {
                 name: "S",
-                address: { ...ADDRESS, postal_code: "!" },
+                address: { ...ADDRESS, postalCode: "!" },
                 currency: "CAD",
             },
             { name: "S", address: { country: "XX" }, currency: "CAD" },

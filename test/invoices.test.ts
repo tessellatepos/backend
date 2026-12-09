@@ -1388,7 +1388,7 @@ describe("invoices", () => {
             } as never);
             orderRefs.push(tillRef);
 
-            as(["payments:write"]);
+            as(["payments:read"]);
             const noCustomer = await staff(
                 "POST",
                 `/orders/${tillRef}/invoice`,
@@ -1428,7 +1428,7 @@ describe("invoices", () => {
                 ),
             );
 
-            as(["payments:write"]);
+            as(["payments:read"]);
             const canceled = await staff(
                 "POST",
                 `/orders/${tillRef}/invoice/cancel`,
@@ -1440,7 +1440,7 @@ describe("invoices", () => {
         it("guards by scope and by the order's location", async () => {
             const { ref } = await invoiced();
             const body = invoiceBody({ customer_id: withEmail.id });
-            as(["orders:write", "payments:read"]);
+            as(["orders:write", "payments:write"]);
             assert.equal(
                 (await staff("POST", `/orders/${ref}/invoice`, body)).status,
                 403,
@@ -1449,7 +1449,7 @@ describe("invoices", () => {
                 (await staff("POST", `/orders/${ref}/invoice/cancel`)).status,
                 403,
             );
-            as(["payments:write"], [locB]);
+            as(["payments:read"], [locB]);
             assert.equal(
                 (await staff("POST", `/orders/${ref}/invoice`, body)).status,
                 404,
@@ -1462,7 +1462,7 @@ describe("invoices", () => {
                 (await staff("GET", "/orders?location_id=x")).status,
                 403,
             );
-            as(["payments:write"]);
+            as(["payments:read"]);
             assert.equal(
                 (await staff("POST", `/orders/${ref}/invoice`, { nope: 1 }))
                     .status,

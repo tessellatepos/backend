@@ -127,6 +127,27 @@
       "when": 1794958630642,
       "tag": "0017_admin_pin",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1794958630643,
+      "tag": "0018_members",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1794958631643,
+      "tag": "0019_plugin_hosts",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796357831035,
+      "tag": "0020_order_device_id",
+      "breakpoints": true
     }
   ]
 }

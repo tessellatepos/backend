@@ -438,6 +438,22 @@ describe("LOCAL devices (cash-only tills in a staff browser)", () => {
             );
             assert.equal(manager.status, 200);
         });
+
+        it("returns 404 for an unknown device id to readers and 403 without devices:read", async () => {
+            const missingOwner = await call(
+                "owner",
+                "GET",
+                "/api/v1/config/devices/does-not-exist",
+            );
+            assert.equal(missingOwner.status, 404);
+
+            const missingCashier = await call(
+                "cashier",
+                "GET",
+                "/api/v1/config/devices/does-not-exist",
+            );
+            assert.equal(missingCashier.status, 403);
+        });
     });
 
     describe("POST /api/v1/config/devices/:id", () => {

@@ -7,6 +7,7 @@ import {
     getManifestList,
     grantedPermissions,
 } from "@/plugin/lifecycle/manifest";
+import { clearStaging } from "@/plugin/install/installer";
 import { TessellatePluginRegistry } from "@/utils/registry/plugin/pluginRegistry";
 
 const logger = new Logger();
@@ -17,6 +18,8 @@ interface PluginModule {
 
 export async function loadPlugins(registry: TessellatePluginRegistry) {
     const pluginDir = await checkPluginDirectoryExists();
+    // Half-finished installs from a previous run are not resumable.
+    await clearStaging(pluginDir);
     const manifests = await getManifestList(pluginDir);
 
     for (const { folder, manifest } of manifests) {

@@ -12,7 +12,7 @@ export async function getConfigSystem(db: TDrizzleDB = drizzleDB) {
 }
 
 export async function updateConfigSystem(
-    updates: IConfigSystem,
+    updates: Partial<IConfigSystem>,
     db: TDrizzleDB = drizzleDB,
 ) {
     // always use id 1 since there should only be one row in the configSystemTable

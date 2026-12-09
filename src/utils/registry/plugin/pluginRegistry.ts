@@ -1,6 +1,10 @@
 import { Plugin } from "@/plugin/plugin";
 import { publishGatewayEvent } from "@/gateway/webhooks/dispatch";
-import { TessellatePluginApiRegistry } from "@/utils/registry/api/pluginApiRegistry";
+import {
+    assertPluginApiRouteDoesNotCollide,
+    TessellatePluginApiRegistry,
+} from "@/utils/registry/api/pluginApiRegistry";
+import { PluginUIMountPoint } from "@tessellatepos/plugin-sdk";
 import type { PluginPermissionProvider } from "@tessellatepos/plugin-sdk";
 import type {
     HookContext,
@@ -11,6 +15,7 @@ import type {
 import { Logger } from "tslog";
 import { TessellatePluginDatabaseRegistry } from "@/utils/registry/database/pluginDatabaseRegistry";
 import { authProviders } from "@/auth/providers";
+import { memberProviders } from "@/auth/members/providers";
 import {
     processorRegistry,
     type PaymentProcessorRegistry,
@@ -70,6 +75,16 @@ export class TessellatePluginRegistry {
         // Declared gateway scopes and the scopes the mounts use are checked
         // before anything of the plugin is mounted.
         assertGatewayScopes(name, plugin);
+        const manifestPagePaths =
+            plugin.getManifest().tessellate?.pagePaths ?? [];
+        const uiPagePaths = plugin
+            .get("ui")
+            .filter((mount) => mount.mount === PluginUIMountPoint.PAGE)
+            .map((mount) => mount.path ?? "");
+        const pagePaths = [...new Set([...manifestPagePaths, ...uiPagePaths])];
+        for (const mount of plugin.get("api")) {
+            assertPluginApiRouteDoesNotCollide(name, mount.route, pagePaths);
+        }
 
         // Sign-in methods first: an id clash with another plugin refuses the
         // whole plugin before anything else of it is mounted.
@@ -86,6 +101,18 @@ export class TessellatePluginRegistry {
             throw err;
         }
 
+        // Member logins too: ids are unique per plugin, so this only fails on
+        // a duplicate inside the plugin itself.
+        try {
+            for (const provider of plugin.get("memberAuth")) {
+                memberProviders.register({ pluginName: name, provider });
+            }
+        } catch (err) {
+            memberProviders.removePlugin(name);
+            authProviders.removePlugin(name);
+            throw err;
+        }
+
         // Processors next, for the same reason: an id clash refuses the whole
         // plugin. Registered under the id the plugin declared, which
         // validation tied to the plugin's name.
@@ -97,6 +124,7 @@ export class TessellatePluginRegistry {
             }
         } catch (err) {
             for (const id of added) this.processors.unregister(id);
+            memberProviders.removePlugin(name);
             authProviders.removePlugin(name);
             throw err;
         }
@@ -106,7 +134,12 @@ export class TessellatePluginRegistry {
         //load plugin api routes
         plugin.get("api").forEach((r) => {
             logger.debug(`Registering Plugin ${name}'s Endpoint: ${r.route}`);
-            this.apiRegistry.register(name, r, plugin.getPermissions());
+            this.apiRegistry.register(
+                name,
+                r,
+                plugin.getPermissions(),
+                pagePaths,
+            );
         });
 
         //create plugin database tables
@@ -115,6 +148,7 @@ export class TessellatePluginRegistry {
             logger.debug(`Provisioning Plugin ${name}'s database tables`);
             await this.databaseRegistry.register(name, databaseMounts);
         }
+        this.databaseRegistry.setTableHooks(name, plugin.getTableHooks());
     }
 
     /**
@@ -132,6 +166,7 @@ export class TessellatePluginRegistry {
             this.processors.unregister(processor.id);
         }
         authProviders.removePlugin(name);
+        memberProviders.removePlugin(name);
         this.apiRegistry.unregister(name);
         this.databaseRegistry.unregister(name);
         this.plugins.delete(name);
@@ -218,6 +253,34 @@ export class TessellatePluginRegistry {
                         ),
                     );
             }
+        }
+    }
+
+    /**
+     * Like emit, but only the named plugin is called, and outbound gateway
+     * webhooks never see it. Used for member events, which belong to the
+     * plugin whose login created the member.
+     * @param pluginName the plugin to call
+     * @param def the event
+     * @param args the event arguments
+     */
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- any[] needed for Parameters<THandler> to extract arg types
+    public emitToPlugin<THandler extends (...args: any[]) => void>(
+        pluginName: string,
+        def: EventDefinition<THandler>,
+        ...args: Parameters<THandler>
+    ): void {
+        const plugin = this.plugins.get(pluginName);
+        if (!plugin?.getPermissions().memberAuth) return;
+        for (const handler of plugin.getEventListeners(def.name)) {
+            Promise.resolve()
+                .then(() => handler(...args))
+                .catch((err) =>
+                    logger.error(
+                        `Plugin event "${def.name}" handler error:`,
+                        err,
+                    ),
+                );
         }
     }
 
