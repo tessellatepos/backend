@@ -219,7 +219,7 @@ describe("plugin gateway declarations", () => {
         const entry = pluginEntry(
             "loyalty",
             {
-                route: "/points/:customerId",
+                route: "/api/points/:customerId",
                 method: "GET" as never,
                 gateway: {
                     operationId: "loyalty.points",
@@ -233,9 +233,9 @@ describe("plugin gateway declarations", () => {
         );
         assert.equal(
             entry.publicPath,
-            "/gateway/v1/plugins/loyalty/points/:customerId",
+            "/gateway/v1/plugins/loyalty/api/points/:customerId",
         );
-        assert.equal(entry.invokeTemplate, "/points/:customerId");
+        assert.equal(entry.invokeTemplate, "/api/points/:customerId");
     });
 
     it("collects only the mounts that opted in", () => {
@@ -245,7 +245,7 @@ describe("plugin gateway declarations", () => {
         api.register(
             "loyalty",
             {
-                route: "/points",
+                route: "/api/points",
                 method: "GET" as never,
                 handler: () => ({ body: {} }),
                 gateway: {
@@ -261,7 +261,7 @@ describe("plugin gateway declarations", () => {
         api.register(
             "loyalty",
             {
-                route: "/internal",
+                route: "/api/internal",
                 method: "GET" as never,
                 handler: () => ({ body: {} }),
             },
@@ -270,12 +270,12 @@ describe("plugin gateway declarations", () => {
         const entries = api.gatewayEntries();
         assert.deepEqual(
             entries.map((e) => e.publicPath),
-            ["/gateway/v1/plugins/loyalty/points"],
+            ["/gateway/v1/plugins/loyalty/api/points"],
         );
         const full = buildGatewayRegistry(routes, entries);
-        assert.ok(full.find("GET", "/gateway/v1/plugins/loyalty/points"));
+        assert.ok(full.find("GET", "/gateway/v1/plugins/loyalty/api/points"));
         assert.equal(
-            full.find("GET", "/gateway/v1/plugins/loyalty/internal"),
+            full.find("GET", "/gateway/v1/plugins/loyalty/api/internal"),
             undefined,
         );
     });
@@ -287,7 +287,7 @@ describe("plugin gateway declarations", () => {
         api.register(
             "loyalty",
             {
-                route: "/points",
+                route: "/api/points",
                 method: "GET" as never,
                 handler: () => ({ body: {} }),
                 gateway: {

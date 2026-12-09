@@ -43,10 +43,10 @@ export function locationsContract(target: ContractTarget) {
         it("preserves populated fields", async () => {
             const full = {
                 ...makeLocation("L1", "One"),
-                phone_number: "555-0100",
-                website_url: "https://example.test",
+                phoneNumber: "555-0100",
+                websiteUrl: "https://example.test",
                 email: "one@example.test",
-                logo_url: "https://example.test/logo.png",
+                logoUrl: "https://example.test/logo.png",
             };
             full.hours.monday = [{ start: "09:00", end: "17:00" }] as never;
             await target.setLocations([full]);

@@ -32,6 +32,7 @@ const none: PluginPermissionProvider = {
     order: false,
     customer: false,
     auth: false,
+    memberAuth: false,
     payment: false,
 };
 
@@ -581,7 +582,7 @@ describe("plugin routes on the gateway", () => {
         api.register(
             "loyalty",
             {
-                route: "/points",
+                route: "/api/points",
                 method: "GET" as never,
                 gateway: {
                     operationId: "loyalty.points",
@@ -597,7 +598,7 @@ describe("plugin routes on the gateway", () => {
         api.register(
             "loyalty",
             {
-                route: "/boom",
+                route: "/api/boom",
                 method: "GET" as never,
                 gateway: {
                     operationId: "loyalty.boom",
@@ -641,31 +642,37 @@ describe("plugin routes on the gateway", () => {
     };
 
     it("serves an opted-in plugin route to a credential with its scope", async () => {
-        const res = await fetch(`${url}/gateway/v1/plugins/loyalty/points`, {
-            headers: {
-                authorization: await withScopes(["plugin:loyalty:read"]),
+        const res = await fetch(
+            `${url}/gateway/v1/plugins/loyalty/api/points`,
+            {
+                headers: {
+                    authorization: await withScopes(["plugin:loyalty:read"]),
+                },
             },
-        });
+        );
         assert.equal(res.status, 200);
         assert.deepEqual(await res.json(), { points: 42 });
     });
 
     it("403s the plugin route without its scope, and does not list it", async () => {
         const auth = await withScopes(["catalog:read"]);
-        const res = await fetch(`${url}/gateway/v1/plugins/loyalty/points`, {
-            headers: { authorization: auth },
-        });
+        const res = await fetch(
+            `${url}/gateway/v1/plugins/loyalty/api/points`,
+            {
+                headers: { authorization: auth },
+            },
+        );
         assert.equal(res.status, 403);
         const doc = await fetch(`${url}/gateway/v1/openapi.json`, {
             headers: { authorization: auth },
         });
         const paths = ((await doc.json()) as { paths: Record<string, unknown> })
             .paths;
-        assert.equal(paths["/plugins/loyalty/points"], undefined);
+        assert.equal(paths["/plugins/loyalty/api/points"], undefined);
     });
 
     it("gives a generic 500 when a plugin handler throws", async () => {
-        const res = await fetch(`${url}/gateway/v1/plugins/loyalty/boom`, {
+        const res = await fetch(`${url}/gateway/v1/plugins/loyalty/api/boom`, {
             headers: {
                 authorization: await withScopes(["plugin:loyalty:read"]),
             },
@@ -676,11 +683,14 @@ describe("plugin routes on the gateway", () => {
     });
 
     it("keeps a plugin route that did not opt in off the gateway", async () => {
-        const res = await fetch(`${url}/gateway/v1/plugins/loyalty/internal`, {
-            headers: {
-                authorization: await withScopes(["plugin:loyalty:read"]),
+        const res = await fetch(
+            `${url}/gateway/v1/plugins/loyalty/api/internal`,
+            {
+                headers: {
+                    authorization: await withScopes(["plugin:loyalty:read"]),
+                },
             },
-        });
+        );
         assert.equal(res.status, 404);
     });
 });

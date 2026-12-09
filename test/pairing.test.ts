@@ -98,6 +98,38 @@ describe("device pairing policy", () => {
         assert.ok(Number(limited.headers.get("retry-after")) >= 1);
     });
 
+    it("answers every code request when PAIRING_RATE_LIMIT=off (test stacks)", async () => {
+        process.env.PAIRING_RATE_LIMIT = "off";
+        try {
+            for (let i = 0; i < PAIR_REQUEST_MAX + 3; i++) {
+                const res = await call("GET", `${DEVICES}/pair-device/`);
+                assert.equal(res.status, 200);
+                deviceIds.push(((await res.json()) as { id: string }).id);
+            }
+        } finally {
+            delete process.env.PAIRING_RATE_LIMIT;
+        }
+    });
+
+    it("ignores PAIRING_RATE_LIMIT=off in production", async () => {
+        const prevNodeEnv = process.env.NODE_ENV;
+        process.env.PAIRING_RATE_LIMIT = "off";
+        process.env.NODE_ENV = "production";
+        try {
+            for (let i = 0; i < PAIR_REQUEST_MAX; i++) {
+                const res = await call("GET", `${DEVICES}/pair-device/`);
+                assert.equal(res.status, 200);
+                deviceIds.push(((await res.json()) as { id: string }).id);
+            }
+            const limited = await call("GET", `${DEVICES}/pair-device/`);
+            assert.equal(limited.status, 429);
+        } finally {
+            delete process.env.PAIRING_RATE_LIMIT;
+            if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+            else process.env.NODE_ENV = prevNodeEnv;
+        }
+    });
+
     it("lets a device complete its pairing with the code, no login", async () => {
         const device = await newDevice();
         const url = `${DEVICES}/pair-device/${device.pairingCode}`;
@@ -112,6 +144,79 @@ describe("device pairing policy", () => {
         assert.ok((await getConfigDeviceByID(device.id))?.pairedAt);
         // the code is spent: a second attempt with it fails
         assert.equal((await call("PUT", url, { body })).status, 400);
+    });
+
+    it("lets the approver mark the device customer-facing", async () => {
+        const device = await newDevice();
+        const res = await call(
+            "PUT",
+            `${DEVICES}/pair-device/${device.pairingCode}`,
+            {
+                cookie: owner,
+                body: {
+                    deviceHardwareId: "hw-kiosk",
+                    deviceType: "MOBILE_READER",
+                    customerFacing: true,
+                },
+            },
+        );
+        assert.equal(res.status, 200);
+        assert.equal(
+            (await getConfigDeviceByID(device.id))?.customerFacing,
+            true,
+        );
+    });
+
+    it("lets a tablet take its token first and use it once approved", async () => {
+        // The tablet-side sequence behind /pair in the frontend.
+        const created = (await (
+            await call("GET", `${DEVICES}/pair-device/`)
+        ).json()) as { id: string; pairingCode: string };
+        deviceIds.push(created.id);
+
+        const exchanged = await call("POST", "/api/v1/auth/device-token", {
+            body: { deviceId: created.id, pairingCode: created.pairingCode },
+        });
+        assert.equal(exchanged.status, 200);
+        const { token } = (await exchanged.json()) as { token: string };
+
+        const poll = () =>
+            fetch(`${server.url}${DEVICES}/${created.id}`, {
+                headers: { authorization: `Bearer ${token}` },
+            });
+        // Not approved: the token is inert, so polling is told "not yet".
+        assert.equal((await poll()).status, 401);
+
+        const approved = await call(
+            "PUT",
+            `${DEVICES}/pair-device/${created.pairingCode}`,
+            {
+                cookie: owner,
+                body: { deviceHardwareId: "front-ipad" },
+            },
+        );
+        assert.equal(approved.status, 200);
+        assert.equal((await poll()).status, 200);
+    });
+
+    it("ignores customerFacing from a device completing its own pairing", async () => {
+        const device = await newDevice();
+        const res = await call(
+            "PUT",
+            `${DEVICES}/pair-device/${device.pairingCode}`,
+            {
+                body: {
+                    deviceHardwareId: "hw-self",
+                    deviceType: "MOBILE_READER",
+                    customerFacing: true,
+                },
+            },
+        );
+        assert.equal(res.status, 200);
+        assert.equal(
+            (await getConfigDeviceByID(device.id))?.customerFacing,
+            false,
+        );
     });
 
     it("limits pairing completions per client", async () => {

@@ -3,8 +3,11 @@ import {
     and,
     desc,
     eq,
+    gte,
     inArray,
     isNotNull,
+    isNull,
+    lte,
     or,
     sql,
     type SQL,
@@ -18,6 +21,7 @@ import type {
     Order,
     OrderState,
     Tender,
+    TenderType,
 } from "@tessellatepos/sdk";
 
 // The db or a transaction: only the query builders are used
@@ -36,6 +40,7 @@ export function rowToOrder(row: typeof ordersTable.$inferSelect): Order {
         id: row.id ?? undefined,
         locationId: row.locationId,
         referenceId: row.referenceId,
+        deviceId: row.deviceId ?? undefined,
         source: row.sourceName ? { name: row.sourceName } : undefined,
         customerId: row.customerId ?? undefined,
         lineItems: (row.lineItems as CartItem[] | null) ?? undefined,
@@ -60,6 +65,7 @@ function toDbOrder(order: Order): typeof ordersTable.$inferInsert {
         locationId: order.locationId,
         referenceId: order.referenceId!,
         sourceName: order.source?.name ?? null,
+        deviceId: order.deviceId ?? null,
         customerId: order.customerId ?? null,
         lineItems: stripBigints(order.lineItems ?? null),
         taxes: stripBigints(order.taxes ?? null),
@@ -96,6 +102,7 @@ export async function insertOrder(
     order: Order,
     db: TDrizzleDB = drizzleDB,
     createdByCredential?: string,
+    deviceId?: string | null,
 ) {
     if (!order.referenceId) {
         return null;
@@ -104,6 +111,7 @@ export async function insertOrder(
     const dbOrder = {
         ...toDbOrder(order),
         createdByCredential: createdByCredential ?? null,
+        deviceId: deviceId ?? order.deviceId ?? null,
     };
     await db.insert(ordersTable).values(dbOrder);
     return dbOrder;
@@ -112,24 +120,38 @@ export async function insertOrder(
 /**
  * Overwrites the locally persisted order with the latest state fetched from
  * Square — used after a payment (cash, terminal, or mobile reader) completes
- * so tenders/state stay in sync.
+ * so tenders/state stay in sync. Preserves an existing `deviceId` when the
+ * provider payload does not carry one.
  * @param order the up-to-date Square order
+ * @param db the db or a transaction
+ * @param deviceId optional till device id to record on the order
  * @returns the updated row, or null if the order has no referenceId
  */
 export async function syncOrderFromSquare(
     order: Order,
     db: TDrizzleDB = drizzleDB,
+    deviceId?: string | null,
 ) {
     if (!order.referenceId) {
         return null;
     }
 
     const dbOrder = toDbOrder(order);
+    const effectiveDeviceId = deviceId ?? order.deviceId ?? null;
+    const { deviceId: _unusedDeviceId, ...rest } = dbOrder;
+    void _unusedDeviceId;
     await db
         .update(ordersTable)
-        .set({ ...dbOrder, updatedAt: new Date() })
+        .set({
+            ...rest,
+            ...(effectiveDeviceId ? { deviceId: effectiveDeviceId } : {}),
+            updatedAt: new Date(),
+        })
         .where(eq(ordersTable.referenceId, order.referenceId));
-    return dbOrder;
+    return {
+        ...rest,
+        ...(effectiveDeviceId ? { deviceId: effectiveDeviceId } : {}),
+    };
 }
 
 /**
@@ -297,6 +319,74 @@ export async function listOnlineOrdersAtLocation(
             attempt(eq(onlinePaymentsTable.processor_id, filter.processor)),
         );
     }
+    return pageOrders(filters, options, db);
+}
+
+export interface PhysicalOrdersFilter {
+    /** Locations the caller is allowed to see, or "all". */
+    locationIds: string[] | "all";
+    /** Optional specific location filter (already authorized). */
+    locationId?: string;
+    deviceId?: string;
+    tenderType?: TenderType;
+    state?: OrderState;
+    from?: Date;
+    to?: Date;
+}
+
+/**
+ * Lists physical (in-person till) orders newest first, with keyset pagination.
+ *
+ * "Physical" means in-person till orders: created on a till/device rather than
+ * by an online gateway credential, and without online payment links or invoices.
+ * Every order state (COMPLETED, OPEN, CANCELED, DRAFT) is included unless
+ * narrowed by `filter.state`. When `filter.tenderType` is set, only orders
+ * whose `tenders` array contains that tender type (e.g. CASH, CARD,
+ * THIRD_PARTY_CARD) are returned.
+ *
+ * @param filter location scope and optional device/tender/state/date filters
+ * @param options page size (default 50, max 200) and cursor
+ * @param db the db or a transaction
+ * @returns a page of physical orders
+ */
+export async function listPhysicalOrders(
+    filter: PhysicalOrdersFilter,
+    options: { limit?: number; cursor?: string } = {},
+    db: TDrizzleDB = drizzleDB,
+): Promise<OrderPage> {
+    if (filter.locationIds !== "all" && filter.locationIds.length === 0) {
+        return { orders: [], nextCursor: null };
+    }
+
+    const filters: SQL[] = [
+        isNull(ordersTable.createdByCredential),
+        sql`not exists (select 1 from ${onlinePaymentsTable} where ${onlinePaymentsTable.order_reference} = ${ordersTable.referenceId})`,
+    ];
+
+    if (filter.locationId) {
+        filters.push(eq(ordersTable.locationId, filter.locationId));
+    } else if (filter.locationIds !== "all") {
+        filters.push(inArray(ordersTable.locationId, filter.locationIds));
+    }
+
+    if (filter.deviceId) {
+        filters.push(eq(ordersTable.deviceId, filter.deviceId));
+    }
+    if (filter.state) {
+        filters.push(eq(ordersTable.state, filter.state));
+    }
+    if (filter.from) {
+        filters.push(gte(ordersTable.createdAt, filter.from));
+    }
+    if (filter.to) {
+        filters.push(lte(ordersTable.createdAt, filter.to));
+    }
+    if (filter.tenderType) {
+        filters.push(
+            sql`jsonb_typeof(${ordersTable.tenders}) = 'array' and jsonb_path_exists(${ordersTable.tenders}, '$[*] ? (@.type == $type)', jsonb_build_object('type', ${filter.tenderType}::text))`,
+        );
+    }
+
     return pageOrders(filters, options, db);
 }
 

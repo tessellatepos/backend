@@ -14,10 +14,12 @@ import { locationsv1Endpoint } from "@/endpoints/v1/locations";
 import { ordersv1Endpoint } from "@/endpoints/v1/orders";
 import { paymentsv1Endpoint } from "@/endpoints/v1/payments";
 import { pluginsv1Endpoint } from "@/endpoints/v1/plugins";
+import { pluginInstallv1Endpoint } from "@/endpoints/v1/pluginInstall";
 import { squarev1Endpoint } from "@/endpoints/v1/square";
 import { setupv1Endpoint } from "@/endpoints/v1/setup";
 import { authv1Endpoint } from "@/endpoints/v1/auth";
 import { usersv1Endpoint } from "@/endpoints/v1/users";
+import { membersv1Endpoint } from "@/endpoints/v1/members";
 import { authProvidersv1Endpoint } from "@/endpoints/v1/authProviders";
 
 export const routes: ITessellateApiRouter[] = [
@@ -41,9 +43,11 @@ export const routes: ITessellateApiRouter[] = [
     dashboardv1Endpoint,
     itemsv1Endpoint,
     locationsv1Endpoint,
+    membersv1Endpoint,
     ordersv1Endpoint,
     paymentsv1Endpoint,
     pluginsv1Endpoint,
+    pluginInstallv1Endpoint,
     squarev1Endpoint,
     setupv1Endpoint,
     usersv1Endpoint,

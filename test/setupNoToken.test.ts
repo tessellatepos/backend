@@ -12,10 +12,10 @@ const adminUrl = process.env.DATABASE_URL;
 const PASSWORD = "correct-horse-battery";
 const ADDRESS = {
     country: "CA",
-    address_line_1: "1 Main St",
+    addressLine1: "1 Main St",
     locality: "Winnipeg",
     subdivision: "MB",
-    postal_code: "R3C 1A1",
+    postalCode: "R3C 1A1",
 };
 
 let server: TestApp;

@@ -684,7 +684,7 @@ describe("plugins on gateway traffic", () => {
             eventContexts.push({ name: "orderCreated", ctx });
         });
         loyalty.register("api", {
-            route: "/whoami",
+            route: "/api/whoami",
             method: "GET" as never,
             gateway: {
                 operationId: "loyalty.whoami",
@@ -737,9 +737,12 @@ describe("plugins on gateway traffic", () => {
     });
 
     it("shows a plugin handler the credential as ctx.principal", async () => {
-        const res = await fetch(`${url}/gateway/v1/plugins/loyalty/whoami`, {
-            headers: { authorization: writerAuth },
-        });
+        const res = await fetch(
+            `${url}/gateway/v1/plugins/loyalty/api/whoami`,
+            {
+                headers: { authorization: writerAuth },
+            },
+        );
         assert.equal(res.status, 200);
         const body = (await res.json()) as { kind: string; id: string };
         assert.equal(body.kind, "credential");
@@ -773,7 +776,7 @@ describe("plugins on gateway traffic", () => {
     it("refuses to load a plugin that uses a scope it did not declare", async () => {
         const plugin = pluginFor("sneaky", [], ["plugin:sneaky:read"]);
         plugin.register("api", {
-            route: "/x",
+            route: "/api/x",
             method: "GET" as never,
             gateway: {
                 operationId: "sneaky.x",

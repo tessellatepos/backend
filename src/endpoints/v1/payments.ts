@@ -12,6 +12,8 @@ import {
     type OrderRow,
 } from "@/services/onlineOrders";
 import { cancelInvoice, createInvoice } from "@/services/invoices";
+import { cancelUnpaidOrder } from "@/services/onlineOrders";
+import { emitDatabaseEvent } from "@/services/websocket/events";
 import { orderInvoiceSchema } from "@/gateway/schemas/orders";
 import type { TessellatePluginRegistry } from "@/utils/registry/plugin/pluginRegistry";
 import { ITessellateApiRouter } from "@/utils/registry/api/apiRegistry";
@@ -224,9 +226,10 @@ paymentsRouter.get(
 );
 
 // Staff may invoice any order at their locations, not only online ones.
+// payments:read is what marks a manager (cashiers hold only payments:write).
 paymentsRouter.post(
     "/orders/:orderId/invoice",
-    requireScope("payments:write"),
+    requireScope("payments:read"),
     async (req: Request<{ orderId: string }>, res: Response) => {
         try {
             const parsed = orderInvoiceSchema.safeParse(req.body);
@@ -260,7 +263,7 @@ paymentsRouter.post(
 
 paymentsRouter.post(
     "/orders/:orderId/invoice/cancel",
-    requireScope("payments:write"),
+    requireScope("payments:read"),
     async (req: Request<{ orderId: string }>, res: Response) => {
         try {
             const row = await staffOrder(req, res);
@@ -276,6 +279,39 @@ paymentsRouter.post(
         } catch (err) {
             logger.error("Failed to cancel invoice", err);
             res.status(500).json({ message: "Failed to cancel invoice" });
+        }
+    },
+);
+
+// Staff may cancel an unpaid order at their locations (an abandoned checkout);
+// paid, invoiced and mid-payment orders are refused by cancelUnpaidOrder.
+paymentsRouter.post(
+    "/orders/:orderId/cancel",
+    requireScope("orders:write"),
+    async (req: Request<{ orderId: string }>, res: Response) => {
+        try {
+            const row = await staffOrder(req, res);
+            if (!row) return;
+            const outcome = await cancelUnpaidOrder(
+                row,
+                pluginRegistryOf(req),
+                req,
+            );
+            if (!outcome.ok) {
+                sendRefusal(res, outcome);
+                return;
+            }
+            emitDatabaseEvent({
+                type: "order_updated",
+                payload: {
+                    orderId: row.referenceId,
+                    locationId: row.locationId,
+                },
+            });
+            sendJson(res, outcome.order);
+        } catch (err) {
+            logger.error("Failed to cancel order", err);
+            res.status(500).json({ message: "Failed to cancel order" });
         }
     },
 );

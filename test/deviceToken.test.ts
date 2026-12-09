@@ -6,6 +6,7 @@ import { pool } from "@/services/db/postgres";
 import { createAuth } from "@/services/auth";
 import { authv1Endpoint } from "@/endpoints/v1/auth";
 import {
+    CUSTOMER_FACING_SCOPES,
     DEVICE_SCOPES,
     hashDeviceToken,
     issueDeviceToken,
@@ -151,6 +152,17 @@ describe("device tokens", () => {
             location_ids: ["LOC123"],
         });
         assert.ok(!p!.scopes.includes("devices:admin"));
+    });
+
+    it("withholds customer records from a customer-facing device", async () => {
+        const device = await newDevice(true);
+        await updateConfigDevice(device.id, { customerFacing: true });
+        const token = (await issueDeviceToken(device.id))!;
+        const p = await me("/me", token);
+        assert.deepEqual(p?.scopes, [...CUSTOMER_FACING_SCOPES]);
+        assert.ok(p!.scopes.includes("orders:write"));
+        assert.ok(!p!.scopes.includes("customers:read"));
+        assert.ok(!p!.scopes.includes("customers:write"));
     });
 
     it("grants all locations to an unpinned device", async () => {

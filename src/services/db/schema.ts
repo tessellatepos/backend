@@ -96,6 +96,85 @@ export const authProviderSettingsTable = pgTable("tessellate-auth-providers", {
 });
 
 /**
+ * People who sign in through a plugin's member login. They are not host
+ * users: no roles, no staff sessions. `plugin` + `provider` + `external_id`
+ * identify the person at the provider. `customer_id` is a soft link to the
+ * customers table, set by staff.
+ */
+export const membersTable = pgTable(
+    "tessellate-members",
+    {
+        id: varchar("id", { length: 64 }).primaryKey(),
+        plugin: text("plugin").notNull(),
+        provider: text("provider").notNull(),
+        external_id: text("external_id").notNull(),
+        display_name: text("display_name").notNull().default(""),
+        email: text("email").notNull().default(""),
+        // "active" | "pending" | "disabled"
+        status: text("status").notNull(),
+        customer_id: text("customer_id"),
+        created_at: timestamp("created_at", { withTimezone: true })
+            .defaultNow()
+            .notNull(),
+        updated_at: timestamp("updated_at", { withTimezone: true })
+            .defaultNow()
+            .notNull(),
+        last_login_at: timestamp("last_login_at", { withTimezone: true }),
+    },
+    (table) => [
+        uniqueIndex("tessellate_members_identity").on(
+            table.plugin,
+            table.provider,
+            table.external_id,
+        ),
+        index("tessellate_members_plugin_status").on(
+            table.plugin,
+            table.status,
+        ),
+    ],
+);
+
+/**
+ * Member sessions. Only the SHA-256 of the token is stored. Deleting or
+ * disabling a member removes its sessions.
+ */
+export const memberSessionsTable = pgTable(
+    "tessellate-member-sessions",
+    {
+        token_hash: text("token_hash").primaryKey(),
+        member_id: varchar("member_id", { length: 64 })
+            .notNull()
+            .references(() => membersTable.id, { onDelete: "cascade" }),
+        expires_at: timestamp("expires_at", { withTimezone: true }).notNull(),
+        created_at: timestamp("created_at", { withTimezone: true })
+            .defaultNow()
+            .notNull(),
+    },
+    (table) => [index("tessellate_member_sessions_member").on(table.member_id)],
+);
+
+/**
+ * Owner-managed settings for plugin member logins. `config` is a JSON
+ * document (client id and secret) encrypted with services/crypto.ts; it is
+ * never stored or returned in plaintext.
+ */
+export const memberSourcesTable = pgTable(
+    "tessellate-member-sources",
+    {
+        plugin: text("plugin").notNull(),
+        provider: text("provider").notNull(),
+        enabled: boolean("enabled").notNull().default(false),
+        // null keeps the plugin's own choice.
+        signup: text("signup"),
+        config: text("config").notNull(),
+        updated_at: timestamp("updated_at", { withTimezone: true })
+            .notNull()
+            .defaultNow(),
+    },
+    (table) => [primaryKey({ columns: [table.plugin, table.provider] })],
+);
+
+/**
  * First-run setup state: a single row (id 1) once setup has been marked
  * complete. Kept apart from the system config, whose Square token columns
  * are required.
@@ -115,33 +194,45 @@ export const configProviderTable = pgTable("tessellate-provider-config", {
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
 });
 
-export const ordersTable = pgTable("tessellate-orders", {
-    id: text("id"),
-    locationId: text("location_id").notNull(),
-    referenceId: varchar("reference_id", { length: 255 }).primaryKey(),
-    sourceName: varchar("source_name", { length: 255 }),
-    // Set only for orders created through a gateway credential; these are the
-    // orders the open-order cap counts and the expiry job may cancel.
-    createdByCredential: varchar("created_by_credential", { length: 255 }),
-    // Set once an invoice is sent for the order; invoiced orders never expire.
-    invoicedAt: timestamp("invoiced_at", { withTimezone: true }),
-    customerId: varchar("customer_id", { length: 255 }),
-    lineItems: jsonb("line_items"),
-    taxes: jsonb("taxes"),
-    discounts: jsonb("discounts").notNull(),
-    netAmount: jsonb("net_amount"),
-    roundingAdjustment: jsonb("rounding_adjustment"),
-    tenders: jsonb("tenders"),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
-    state: varchar("state", { length: 20 }),
-    version: integer("version"),
-    totalMoney: jsonb("total_money"),
-    totalTaxMoney: jsonb("total_tax_money"),
-    totalDiscountMoney: jsonb("total_discount_money"),
-    totalTipMoney: jsonb("total_tip_money"),
-    totalServiceChargeMoney: jsonb("total_service_charge_money"),
-});
+export const ordersTable = pgTable(
+    "tessellate-orders",
+    {
+        id: text("id"),
+        locationId: text("location_id").notNull(),
+        referenceId: varchar("reference_id", { length: 255 }).primaryKey(),
+        sourceName: varchar("source_name", { length: 255 }),
+        // The till device that created or took payment for an in-person order.
+        deviceId: varchar("device_id", { length: 64 }),
+        // Set only for orders created through a gateway credential; these are the
+        // orders the open-order cap counts and the expiry job may cancel.
+        createdByCredential: varchar("created_by_credential", { length: 255 }),
+        // Set once an invoice is sent for the order; invoiced orders never expire.
+        invoicedAt: timestamp("invoiced_at", { withTimezone: true }),
+        customerId: varchar("customer_id", { length: 255 }),
+        lineItems: jsonb("line_items"),
+        taxes: jsonb("taxes"),
+        discounts: jsonb("discounts").notNull(),
+        netAmount: jsonb("net_amount"),
+        roundingAdjustment: jsonb("rounding_adjustment"),
+        tenders: jsonb("tenders"),
+        createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
+        updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
+        state: varchar("state", { length: 20 }),
+        version: integer("version"),
+        totalMoney: jsonb("total_money"),
+        totalTaxMoney: jsonb("total_tax_money"),
+        totalDiscountMoney: jsonb("total_discount_money"),
+        totalTipMoney: jsonb("total_tip_money"),
+        totalServiceChargeMoney: jsonb("total_service_charge_money"),
+    },
+    (table) => [
+        index("tessellate_orders_location_created_at").on(
+            table.locationId,
+            table.createdAt.desc(),
+        ),
+        index("tessellate_orders_device_id").on(table.deviceId),
+    ],
+);
 
 export const catalogItemsTable = pgTable("tessellate-catalog-items", {
     id: varchar("id", { length: 255 }).primaryKey(),
@@ -384,6 +475,20 @@ export const paymentProcessorSettingsTable = pgTable(
         primaryKey({ columns: [table.processor_id, table.location_id] }),
     ],
 );
+
+// Hosts the owner has accepted plugin installs from, beyond the built-in
+// allowlist, and the access token saved for each. `token_encrypted` is
+// encrypted with services/crypto.ts and never returned by the API.
+export const pluginHostsTable = pgTable("tessellate-plugin-hosts", {
+    host: varchar("host", { length: 255 }).primaryKey(),
+    trusted: boolean("trusted").notNull().default(false),
+    token_encrypted: text("token_encrypted"),
+    accepted_by: varchar("accepted_by", { length: 255 }),
+    accepted_at: timestamp("accepted_at", { withTimezone: true }),
+    updated_at: timestamp("updated_at", { withTimezone: true })
+        .defaultNow()
+        .notNull(),
+});
 
 // ---------------------------------------------------------------------------
 // better-auth tables

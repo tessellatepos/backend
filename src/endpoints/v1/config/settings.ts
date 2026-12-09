@@ -5,7 +5,6 @@ import {
     getConfigSystem,
     updateConfigSystem,
 } from "@/services/db/configSystem";
-import { type IConfigSystem } from "@/types/database";
 import {
     ADMIN_PIN_LENGTH,
     clearAdminPin,
@@ -40,16 +39,47 @@ configSettingRouter.get(
     },
 );
 
+/** Columns an admin may change here. Tokens and ids are never written by hand. */
+const WRITABLE_SETTINGS = [
+    "applicationId",
+    "locationId",
+    "merchantId",
+] as const;
+
+/** Picks the writable string-or-null fields of a body; null when it has none. */
+function parseSettingsBody(body: unknown) {
+    if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+    const updates: Partial<
+        Record<(typeof WRITABLE_SETTINGS)[number], string | null>
+    > = {};
+    for (const [key, value] of Object.entries(body)) {
+        if (!(WRITABLE_SETTINGS as readonly string[]).includes(key)) {
+            return null;
+        }
+        if (value !== null && typeof value !== "string") return null;
+        updates[key as (typeof WRITABLE_SETTINGS)[number]] = value;
+    }
+    return Object.keys(updates).length > 0 ? updates : null;
+}
+
 configSettingRouter.post(
     "/",
     requireScope("settings:admin"),
     async (req: Request, res: Response) => {
-        logger.info(
-            `Received POST request for system configuration with body: ${JSON.stringify(req.body)}`,
-        );
-        const updatedConfig = req.body as IConfigSystem;
-        const persistedConfig = await updateConfigSystem(updatedConfig);
-        res.json(persistedConfig);
+        const updates = parseSettingsBody(req.body);
+        if (!updates) {
+            res.status(400).json({
+                message: `Send one or more of: ${WRITABLE_SETTINGS.join(", ")} (text or null)`,
+            });
+            return;
+        }
+        logger.info("Received POST request for system configuration");
+        await updateConfigSystem({ ...updates, updatedAt: new Date() });
+        const config = await getConfigSystem();
+        const safe: Record<string, unknown> | null = config && { ...config };
+        delete safe?.encryptedAccessToken;
+        delete safe?.encryptedRefreshToken;
+        res.json(safe);
     },
 );
 
