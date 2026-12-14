@@ -14,6 +14,11 @@ import { installGatewayPrincipals } from "@/gateway/principal";
 import { buildGatewayRegistry } from "@/gateway/registry";
 import { populateGatewayRouter } from "@/gateway/router";
 import { processorWebhookHandler } from "@/services/processors/inbound";
+import {
+    frontendFallback,
+    frontendPages,
+    resolveFrontendDir,
+} from "@/middleware/frontend";
 
 /**
  * Builds the Express app with the middleware every request goes through and
@@ -46,6 +51,13 @@ export function createApp(): Express {
     app.get("/health", (_req, res) => {
         res.json({ status: "ok" });
     });
+
+    // Optional: serve the built frontend (FRONTEND_DIR). The root page and
+    // plugin page navigations must be claimed before the routes; the static
+    // files and the entry-page fallback are mounted last, in mountApiRoutes.
+    const frontendDir = resolveFrontendDir();
+    app.locals.frontendDir = frontendDir;
+    if (frontendDir) app.use(frontendPages(frontendDir));
     return app;
 }
 
@@ -70,5 +82,8 @@ export function mountApiRoutes(
     populateGatewayRouter(
         buildGatewayRegistry(list, pluginApi.gatewayEntries()),
     );
+    // Last, so every API route wins over a static file or the entry page.
+    const frontendDir = app.locals.frontendDir as string | null | undefined;
+    if (frontendDir) app.use(...frontendFallback(frontendDir));
     return apiRegistry;
 }
