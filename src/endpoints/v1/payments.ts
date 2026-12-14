@@ -13,6 +13,8 @@ import {
 } from "@/services/onlineOrders";
 import { cancelInvoice, createInvoice } from "@/services/invoices";
 import { cancelUnpaidOrder } from "@/services/onlineOrders";
+import { pluginTendersOf } from "@/services/tenders/record";
+import { refundPluginTenderOrder } from "@/services/tenders/reverse";
 import { emitDatabaseEvent } from "@/services/websocket/events";
 import { orderInvoiceSchema } from "@/gateway/schemas/orders";
 import type { TessellatePluginRegistry } from "@/utils/registry/plugin/pluginRegistry";
@@ -285,6 +287,8 @@ paymentsRouter.post(
 
 // Staff may cancel an unpaid order at their locations (an abandoned checkout);
 // paid, invoiced and mid-payment orders are refused by cancelUnpaidOrder.
+// The exception is an order a plugin tender paid: cancelling it is a refund,
+// so each tender's `reverse` runs first and the order ends CANCELED.
 paymentsRouter.post(
     "/orders/:orderId/cancel",
     requireScope("orders:write"),
@@ -292,6 +296,29 @@ paymentsRouter.post(
         try {
             const row = await staffOrder(req, res);
             if (!row) return;
+            if (
+                row.state === "COMPLETED" &&
+                pluginTendersOf(row.tenders).length > 0
+            ) {
+                const refund = await refundPluginTenderOrder(
+                    row.referenceId,
+                    pluginRegistryOf(req),
+                    req,
+                );
+                if (!refund.ok) {
+                    sendRefusal(res, refund);
+                    return;
+                }
+                emitDatabaseEvent({
+                    type: "order_updated",
+                    payload: {
+                        orderId: row.referenceId,
+                        locationId: row.locationId,
+                    },
+                });
+                sendJson(res, refund.order);
+                return;
+            }
             const outcome = await cancelUnpaidOrder(
                 row,
                 pluginRegistryOf(req),
