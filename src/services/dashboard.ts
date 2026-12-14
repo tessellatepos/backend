@@ -25,6 +25,9 @@ export interface LocationTotals {
 
 export interface PaymentSplit {
     type: string;
+    /** A plugin tender's id and label: it gets its own line, apart from its type. */
+    tenderId: string | null;
+    label: string | null;
     currency: string;
     count: number;
     total: MoneyJson;
@@ -104,11 +107,15 @@ export async function getDashboardSummary(
             ORDER BY location_id, currency`),
         drizzleDB.execute<{
             type: string;
+            tender_id: string | null;
+            label: string | null;
             currency: string;
             n: string;
             total: string;
         }>(sql`
             SELECT COALESCE(t->>'type', 'OTHER') AS type,
+                   t->'pluginTender'->>'tenderId' AS tender_id,
+                   t->'pluginTender'->>'label' AS label,
                    COALESCE(t->'amountMoney'->>'currency', 'USD') AS currency,
                    COUNT(*)::text AS n,
                    COALESCE(SUM((t->'amountMoney'->>'amount')::bigint), 0)::text AS total
@@ -118,8 +125,8 @@ export async function getDashboardSummary(
                           THEN tenders ELSE '[]'::jsonb END
                  ) AS t
             WHERE ${where} AND ${inWindow}
-            GROUP BY 1, 2
-            ORDER BY SUM((t->'amountMoney'->>'amount')::bigint) DESC, type`),
+            GROUP BY 1, 2, 3, 4
+            ORDER BY SUM((t->'amountMoney'->>'amount')::bigint) DESC, type, tender_id`),
         drizzleDB.execute<{ n: string }>(sql`
             SELECT COUNT(*)::text AS n FROM "tessellate-orders"
             WHERE ${where} AND state = 'OPEN'`),
@@ -174,6 +181,8 @@ export async function getDashboardSummary(
         totals,
         paymentMethods: tenders.rows.map((r) => ({
             type: r.type,
+            tenderId: r.tender_id,
+            label: r.label,
             currency: r.currency,
             count: Number(r.n),
             total: money(r.total, r.currency),
