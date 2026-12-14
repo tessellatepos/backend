@@ -27,7 +27,8 @@ export type PaymentStatusEvent = {
         orderId: string;
         locationId?: string;
         status: "COMPLETED" | "FAILED";
-        paymentMethod: "MOBILE_READER" | "TERMINAL" | "CASH" | "ONLINE";
+        paymentMethod:
+            "MOBILE_READER" | "TERMINAL" | "CASH" | "ONLINE" | "TENDER";
         paymentId?: string;
     };
 };

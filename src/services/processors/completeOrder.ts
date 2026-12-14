@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { parseMoney, stripBigints } from "@tessellatepos/sdk";
-import type { Money, Order, Tender } from "@tessellatepos/sdk";
+import type { Money, Order, Tender, TenderType } from "@tessellatepos/sdk";
 import { events } from "@tessellatepos/plugin-sdk/server";
 import { drizzleDB } from "@/services/db/postgres";
 import { ordersTable } from "@/services/db/schema";
@@ -36,12 +36,22 @@ export type CompleteOrderResult =
  * @param payment.paymentId the processor's payment id, when it has one
  * @param payment.amount the amount the processor says it collected; when
  * present it must equal the order total or the order is not completed
+ * @param payment.tender what to record instead of a card tender: its type
+ * (also the method `paymentCompleted` reports) and any extra tender fields.
+ * Used by in-person plugin tenders; the amount is always the order total.
+ * @param payment.deviceId the till that took the payment, kept on the order
+ * when the order has none yet
  * @param registry the plugin registry to emit on
  * @returns what happened
  */
 export async function completeOrderFromPayment(
     orderReference: string,
-    payment: { paymentId?: string; amount?: Money },
+    payment: {
+        paymentId?: string;
+        amount?: Money;
+        tender?: { type: TenderType; fields?: Record<string, unknown> };
+        deviceId?: string | null;
+    },
     registry: TessellatePluginRegistry,
 ): Promise<CompleteOrderResult> {
     const result = await drizzleDB.transaction(
@@ -80,6 +90,8 @@ export async function completeOrderFromPayment(
                 createdAt: new Date().toISOString(),
                 type: "CARD",
                 amountMoney: total,
+                ...payment.tender?.fields,
+                ...(payment.tender ? { type: payment.tender.type } : {}),
             };
             const [updated] = await tx
                 .update(ordersTable)
@@ -89,6 +101,9 @@ export async function completeOrderFromPayment(
                         ...((row.tenders as Tender[] | null) ?? []),
                         tender,
                     ]),
+                    ...(payment.deviceId && !row.deviceId
+                        ? { deviceId: payment.deviceId }
+                        : {}),
                     version: (row.version ?? 0) + 1,
                     updatedAt: new Date(),
                 })
@@ -106,7 +121,7 @@ export async function completeOrderFromPayment(
                 orderId: orderReference,
                 locationId: order.locationId,
                 status: "COMPLETED",
-                paymentMethod: "ONLINE",
+                paymentMethod: payment.tender ? "TENDER" : "ONLINE",
                 paymentId: payment.paymentId,
             },
         });
@@ -118,7 +133,7 @@ export async function completeOrderFromPayment(
         registry.emit(
             events.paymentCompleted,
             order,
-            "CARD",
+            payment.tender?.type ?? "CARD",
             pluginContext(undefined, order),
         );
     }

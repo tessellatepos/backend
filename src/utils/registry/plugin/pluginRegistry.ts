@@ -227,6 +227,11 @@ export class TessellatePluginRegistry {
         );
     }
 
+    /** @returns the till tenders plugins contributed */
+    public getTenders(): PluginTenderRegistry {
+        return this.tenders;
+    }
+
     public getPlugins() {
         return this.plugins;
     }
