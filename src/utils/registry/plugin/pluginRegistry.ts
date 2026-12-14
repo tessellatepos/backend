@@ -20,6 +20,10 @@ import {
     processorRegistry,
     type PaymentProcessorRegistry,
 } from "@/services/processors/registry";
+import {
+    tenderRegistry,
+    type PluginTenderRegistry,
+} from "@/services/tenders/registry";
 import { wrapPluginProcessor } from "@/services/processors/plugin";
 import {
     assertGatewayScopes,
@@ -54,9 +58,14 @@ export class TessellatePluginRegistry {
     public databaseRegistry: TessellatePluginDatabaseRegistry;
 
     private readonly processors: PaymentProcessorRegistry;
+    private readonly tenders: PluginTenderRegistry;
 
-    constructor(processors: PaymentProcessorRegistry = processorRegistry) {
+    constructor(
+        processors: PaymentProcessorRegistry = processorRegistry,
+        tenders: PluginTenderRegistry = tenderRegistry,
+    ) {
         this.processors = processors;
+        this.tenders = tenders;
         this.plugins = new Map();
         this.databaseRegistry = new TessellatePluginDatabaseRegistry();
         this.apiRegistry = new TessellatePluginApiRegistry(
@@ -129,6 +138,21 @@ export class TessellatePluginRegistry {
             throw err;
         }
 
+        // Till tenders, same rule: an id clash refuses the whole plugin.
+        const addedTenders: string[] = [];
+        try {
+            for (const tender of plugin.get("tender")) {
+                this.tenders.register(name, tender);
+                addedTenders.push(tender.id);
+            }
+        } catch (err) {
+            for (const id of addedTenders) this.tenders.unregister(id);
+            for (const id of added) this.processors.unregister(id);
+            memberProviders.removePlugin(name);
+            authProviders.removePlugin(name);
+            throw err;
+        }
+
         this.plugins.set(name, plugin);
 
         //load plugin api routes
@@ -152,7 +176,7 @@ export class TessellatePluginRegistry {
     }
 
     /**
-     * Removes a plugin's contributions: processors, sign-in methods, API
+     * Removes a plugin's contributions: processors, tenders, sign-in methods, API
      * routes, tables handles, hooks and events. Gateway routes are built at
      * startup and keep serving until the next restart, but their handlers
      * are gone, so they answer 404.
@@ -164,6 +188,9 @@ export class TessellatePluginRegistry {
         if (!plugin) return false;
         for (const processor of plugin.get("paymentProcessor")) {
             this.processors.unregister(processor.id);
+        }
+        for (const tender of plugin.get("tender")) {
+            this.tenders.unregister(tender.id);
         }
         authProviders.removePlugin(name);
         memberProviders.removePlugin(name);

@@ -18,6 +18,7 @@ const permissions = (customer: boolean) => ({
     auth: false,
     memberAuth: false,
     payment: false,
+    tender: false,
 });
 
 const ada = {

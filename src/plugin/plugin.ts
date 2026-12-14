@@ -9,6 +9,7 @@ import type {
     AuthProvider,
     MemberAuthProvider,
     PaymentProcessor,
+    Tender,
     HookContext,
     PluginTableHooks,
     HookDefinition,
@@ -21,6 +22,7 @@ import {
     validateMemberAuthProvider,
 } from "@/auth/members/providers";
 import { validatePaymentProcessor } from "@/services/processors/plugin";
+import { validateTender } from "@tessellatepos/plugin-sdk/server";
 
 interface PluginMounts {
     ui: PluginUIMountDefinition[];
@@ -29,6 +31,7 @@ interface PluginMounts {
     auth: AuthProvider[];
     memberAuth: MemberAuthProvider[];
     paymentProcessor: PaymentProcessor[];
+    tender: Tender[];
 }
 
 type HookHandler = (...args: unknown[]) => unknown;
@@ -44,6 +47,7 @@ export class Plugin {
         auth: [],
         memberAuth: [],
         paymentProcessor: [],
+        tender: [],
     };
     private hookHandlers: Map<string, HookHandler[]> = new Map();
     private eventListeners: Map<string, EventHandler[]> = new Map();
@@ -69,8 +73,11 @@ export class Plugin {
      * plugin's namespace, likewise.
      * @throws AuthProviderError for an `auth` mount that is not allowed or
      * not valid
+     * A `tender` needs the TENDER permission, an id inside the plugin's
+     * namespace and an ACCOUNT or OTHER type.
      * @throws PaymentProcessorError for a `paymentProcessor` mount that is not
      * allowed or not valid
+     * @throws Error for a `tender` mount that is not allowed or not valid
      */
     public register<K extends keyof PluginMounts>(
         kind: K,
@@ -99,6 +106,20 @@ export class Plugin {
                 this.permissions.payment,
                 mount,
             );
+        }
+        if (kind === "tender") {
+            const tender = mount as Tender;
+            validateTender(this.manifest, tender);
+            if (
+                typeof tender.label !== "string" ||
+                tender.label.trim() === "" ||
+                typeof tender.authorize !== "function" ||
+                typeof tender.reverse !== "function"
+            ) {
+                throw new Error(
+                    `Plugin "${this.manifest.name}": tender "${tender.id}" needs a label, authorize and reverse`,
+                );
+            }
         }
         (this.mounts[kind] as PluginMounts[K][number][]).push(mount);
     }

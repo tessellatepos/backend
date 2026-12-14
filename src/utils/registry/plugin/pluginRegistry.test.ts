@@ -21,6 +21,7 @@ const permissions = (customer: boolean) => ({
     auth: false,
     memberAuth: false,
     payment: false,
+    tender: false,
 });
 
 /** Builds a registry holding one permitted and one unpermitted plugin. */
