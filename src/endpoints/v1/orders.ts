@@ -64,6 +64,7 @@ import {
     toInternalOrder,
 } from "@/gateway/schemas/orders";
 import { pluginContext } from "@/utils/pluginContext";
+import { payWithPluginTender } from "@/services/tenders/pay";
 import type { TessellatePluginRegistry } from "@/utils/registry/plugin/pluginRegistry";
 
 const orderRouter: Router = express.Router();
@@ -556,6 +557,16 @@ orderRouter.get(
 
 // Reads one order. The order's own location is checked, as for payments. A
 // gateway credential also has to have created the order.
+// The till tenders plugins contributed, for "Select payment method".
+// Declared before "/:orderId" so "tenders" is not read as an order id.
+orderRouter.get(
+    "/tenders",
+    requireScope("orders:write"),
+    (req: Request, res: Response) => {
+        res.json({ tenders: getPluginRegistry(req).getTenders().list() });
+    },
+);
+
 orderRouter.get(
     "/:orderId",
     requireScope("orders:read"),
@@ -1293,6 +1304,80 @@ orderRouter.post(
             }
             logger.error("Failed to pay with cash", error);
             res.status(500).json({ message: "Failed to pay with cash" });
+        }
+    },
+);
+
+/**
+ * Pays an open order with a tender a plugin registered (a house account, for
+ * example): `beforePayment`, the tender's `authorize`, then the order is
+ * completed with the tender's type (ACCOUNT or OTHER) and `paymentCompleted`
+ * fires. Body: `{ input?, deviceId? }`; `input` goes to `authorize` as is.
+ * Only for the local provider: a Square order cannot record a non-Square
+ * tender, so it is refused with 409 tenders_unsupported.
+ */
+orderRouter.post(
+    "/:orderId/pay-plugin/:tenderId",
+    requireScope("orders:write"),
+    async (
+        req: Request<{ orderId: string; tenderId: string }>,
+        res: Response,
+    ) => {
+        try {
+            const { orderId, tenderId } = req.params;
+            if (refuseOrderAccess(res, await checkOrderLocation(req, orderId)))
+                return;
+
+            if (getActiveProviderId() !== "local") {
+                sendRefusal(res, {
+                    status: 409,
+                    code: "tenders_unsupported",
+                    message:
+                        "Plugin tenders need the local provider: the active provider cannot record them",
+                });
+                return;
+            }
+            const tender = getPluginRegistry(req).getTenders().get(tenderId);
+            if (!tender) {
+                sendRefusal(res, {
+                    status: 404,
+                    code: "tender_not_found",
+                    message: "No such tender",
+                });
+                return;
+            }
+            const principal = req.principal;
+            if (!principal) {
+                res.status(401).json({ message: "Not authenticated" });
+                return;
+            }
+
+            const result = await payWithPluginTender({
+                orderId,
+                tender,
+                principal,
+                input: req.body?.input,
+                registry: getPluginRegistry(req),
+                caller: req,
+                deviceId: resolveRequestDeviceId(req),
+            });
+            if (!result.ok) {
+                sendRefusal(res, result);
+                return;
+            }
+            emitDatabaseEvent({
+                type: "order_updated",
+                payload: {
+                    orderId,
+                    locationId: result.order.locationId,
+                },
+            });
+            res.status(200)
+                .header("Content-Type", "application/json")
+                .send(JSON.stringify(result.order, bigintReplacer));
+        } catch (error) {
+            logger.error("Failed to pay with a plugin tender", error);
+            res.status(500).json({ message: "Failed to pay with tender" });
         }
     },
 );
