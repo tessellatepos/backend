@@ -7,6 +7,7 @@ import { drizzleDB } from "@/services/db/postgres";
 import { ordersTable, tenderSettlementsTable } from "@/services/db/schema";
 import { getOrderById } from "@/services/db/orders";
 import { payWithPluginTender } from "@/services/tenders/pay";
+import { referenceHash } from "@/services/tenders/settlement";
 import { useTenderHarness } from "@/test/tenderHarness";
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
@@ -246,6 +247,7 @@ describe("plugin tenders (POST /orders/:id/pay-plugin/:tenderId)", () => {
                     orderId: id,
                     tenderId: "acme-tab",
                     reference: "same-1",
+                    referenceHash: referenceHash("same-1"),
                     state: "completed",
                 });
                 return completeBehindUs();
