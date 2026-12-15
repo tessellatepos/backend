@@ -13,6 +13,7 @@ import {
 } from "@tessellatepos/plugin-sdk/server";
 import type { PluginManifest } from "@tessellatepos/plugin-sdk";
 import { ordersv1Endpoint } from "@/endpoints/v1/orders";
+import { paymentsv1Endpoint } from "@/endpoints/v1/payments";
 import { drizzleDB } from "@/services/db/postgres";
 import { ordersTable } from "@/services/db/schema";
 import { Plugin } from "@/plugin/plugin";
@@ -60,6 +61,7 @@ export interface TenderHarness {
     ): Promise<{ status: number; body: any }>; // eslint-disable-line @typescript-eslint/no-explicit-any -- tests inspect arbitrary JSON
     createOrder(): Promise<string>;
     pay(id: string, body?: unknown): ReturnType<TenderHarness["call"]>;
+    cancel(id: string): ReturnType<TenderHarness["call"]>;
 }
 
 const approve = async (): Promise<TenderAuthorizeResult> => ({
@@ -132,6 +134,7 @@ export function useTenderHarness(): TenderHarness {
         await h.registry.loadPlugin("acme", plugin);
         app.locals.pluginRegistry = h.registry;
         app.use("/orders", ordersv1Endpoint.router);
+        app.use("/payments", paymentsv1Endpoint.router);
         server = await new Promise((resolve) => {
             const s = app.listen(0, "127.0.0.1", () => resolve(s));
         });
@@ -186,6 +189,8 @@ export function useTenderHarness(): TenderHarness {
 
     h.pay = (id, body = { input: { pin: "1234" } }) =>
         h.call("POST", `/orders/${id}/pay-plugin/acme-tab`, body);
+
+    h.cancel = (id) => h.call("POST", `/payments/orders/${id}/cancel`);
 
     return h;
 }
