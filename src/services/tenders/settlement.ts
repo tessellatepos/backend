@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { drizzleDB } from "@/services/db/postgres";
 import { tenderSettlementsTable as table } from "@/services/db/schema";
@@ -13,12 +14,32 @@ export interface SettlementKey {
     reference: string;
 }
 
+/** SHA-256 hex of a reference: fixed length, so any reference can be keyed. */
+export const referenceHash = (reference: string): string =>
+    createHash("sha256").update(reference, "utf8").digest("hex");
+
+/**
+ * A reference as it is safe to log: a plugin may return a very long one, so
+ * only its start is shown, with its length and hash to find the full row.
+ */
+export function describeReference(reference: string): string {
+    return reference.length <= 200
+        ? reference
+        : `${reference.slice(0, 200)}... (${reference.length} characters, sha256 ${referenceHash(reference)})`;
+}
+
 const where = (k: SettlementKey) =>
     and(
         eq(table.orderId, k.orderId),
         eq(table.tenderId, k.tenderId),
-        eq(table.reference, k.reference),
+        eq(table.referenceHash, referenceHash(k.reference)),
     );
+
+const row = (k: SettlementKey, state: SettlementState) => ({
+    ...k,
+    referenceHash: referenceHash(k.reference),
+    state,
+});
 
 /**
  * Records an approval. A repeated reference for the same order is the same
@@ -29,15 +50,15 @@ const where = (k: SettlementKey) =>
 export async function recordAuthorized(k: SettlementKey): Promise<boolean> {
     const [inserted] = await drizzleDB
         .insert(table)
-        .values({ ...k, state: "authorized" })
+        .values(row(k, "authorized"))
         .onConflictDoNothing()
         .returning({ state: table.state });
     if (inserted) return true;
-    const [row] = await drizzleDB
+    const [existing] = await drizzleDB
         .select({ state: table.state })
         .from(table)
         .where(where(k));
-    return row?.state === "authorized";
+    return existing?.state === "authorized";
 }
 
 /**
@@ -49,11 +70,24 @@ export async function recordAuthorized(k: SettlementKey): Promise<boolean> {
 export async function claimCompensation(k: SettlementKey): Promise<boolean> {
     const [inserted] = await drizzleDB
         .insert(table)
-        .values({ ...k, state: "compensating" })
+        .values(row(k, "compensating"))
         .onConflictDoNothing()
         .returning({ state: table.state });
     if (inserted) return true;
     return transition(k, "authorized", "compensating");
+}
+
+/**
+ * Records an approval the host could not write as `authorized` (the database
+ * refused or was unreachable), as `ambiguous`, so the reference stays blocked
+ * and shows up when stale settlements are listed. Never reverses anything:
+ * another worker may have committed the same reference.
+ */
+export async function recordUnrecorded(k: SettlementKey): Promise<void> {
+    await drizzleDB
+        .insert(table)
+        .values(row(k, "ambiguous"))
+        .onConflictDoNothing();
 }
 
 /**

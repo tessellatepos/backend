@@ -1,7 +1,7 @@
 import "@/test/localProvider";
-import { after, before, describe, it } from "node:test";
+import { after, afterEach, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { TenderAuthorizeResult } from "@tessellatepos/plugin-sdk/server";
 import { drizzleDB } from "@/services/db/postgres";
 import { ordersTable, tenderSettlementsTable } from "@/services/db/schema";
@@ -10,7 +10,10 @@ import { getRedisClient } from "@/services/redis";
 import { appEvents } from "@/services/websocket/events";
 import { completeOrderFromPayment } from "@/services/processors/completeOrder";
 import { lateSettlement, payWithPluginTender } from "@/services/tenders/pay";
-import { claimCompensation } from "@/services/tenders/settlement";
+import {
+    claimCompensation,
+    referenceHash,
+} from "@/services/tenders/settlement";
 
 import { useTenderHarness } from "@/test/tenderHarness";
 
@@ -208,5 +211,82 @@ describe("plugin tender settlement state", () => {
         assert.equal(updates.length, 1);
         assert.equal(h.completedContexts.length, 1);
         assert.equal(h.completedContexts[0]?.principal?.id, "test-cashier");
+    });
+
+    describe("references of any length", () => {
+        for (const length of [256, 10_000]) {
+            it(`settles an approval whose reference is ${length} characters, kept in full`, async () => {
+                const id = await h.createOrder();
+                const reference = "r".repeat(length);
+                h.behaviour.authorize = async () => ({ ok: true, reference });
+                const res = await attempt(id, 2000);
+                assert.equal(res.ok, true);
+                assert.equal((await getOrderById(id))?.state, "COMPLETED");
+                const [row] = await drizzleDB
+                    .select()
+                    .from(tenderSettlementsTable)
+                    .where(eq(tenderSettlementsTable.orderId, id));
+                assert.equal(row?.reference, reference);
+                assert.equal(row?.referenceHash, referenceHash(reference));
+                assert.equal(row?.state, "completed");
+                assert.deepEqual(h.reversed, []);
+            });
+        }
+
+        it("tells two long references apart that share their first 255 characters", async () => {
+            const id = await h.createOrder();
+            const prefix = "p".repeat(300);
+            const a = {
+                orderId: id,
+                tenderId: "acme-tab",
+                reference: `${prefix}a`,
+            };
+            const b = { ...a, reference: `${prefix}b` };
+            assert.equal(await claimCompensation(a), true);
+            assert.equal(await claimCompensation(b), true);
+            assert.equal(await claimCompensation(a), false);
+        });
+    });
+
+    describe("a settlement write that fails after the plugin approved", () => {
+        const trigger = async (on: boolean) => {
+            if (on) {
+                await drizzleDB.execute(sql`
+                    CREATE OR REPLACE FUNCTION fail_authorized() RETURNS trigger AS $$
+                    BEGIN
+                        IF NEW.state = 'authorized' THEN
+                            RAISE EXCEPTION 'simulated settlement write failure';
+                        END IF;
+                        RETURN NEW;
+                    END $$ LANGUAGE plpgsql`);
+                await drizzleDB.execute(sql`
+                    CREATE TRIGGER fail_authorized BEFORE INSERT
+                    ON "tessellate-tender-settlements"
+                    FOR EACH ROW EXECUTE FUNCTION fail_authorized()`);
+            } else {
+                await drizzleDB.execute(
+                    sql`DROP TRIGGER IF EXISTS fail_authorized ON "tessellate-tender-settlements"`,
+                );
+            }
+        };
+        afterEach(() => trigger(false));
+
+        it("records an ambiguous row, leaves the order open, blocks the reference and does not reverse", async () => {
+            const id = await h.createOrder();
+            await trigger(true);
+            const res = await attempt(id, 2000);
+            await trigger(false);
+
+            assert.equal(res.ok, false);
+            assert.equal(!res.ok && res.code, "settlement_unrecorded");
+            assert.equal((await getOrderById(id))?.state, "OPEN");
+            assert.deepEqual(h.reversed, []);
+            assert.equal(await stateOf(id, "tab-42"), "ambiguous");
+
+            // The reference stays blocked until an operator settles it.
+            const retry = await attempt(id, 2000);
+            assert.equal(!retry.ok && retry.code, "settlement_unresolved");
+            assert.equal((await getOrderById(id))?.state, "OPEN");
+        });
     });
 });
