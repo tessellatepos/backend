@@ -11,6 +11,12 @@ import { getOrderByAnyId, rowToOrder } from "@/services/db/orders";
 import { pluginContext } from "@/utils/pluginContext";
 import type { TessellatePluginRegistry } from "@/utils/registry/plugin/pluginRegistry";
 import { pluginTendersOf, type StoredTender } from "./record";
+import {
+    claimRefund,
+    describeReference,
+    transition,
+    type SettlementKey,
+} from "./settlement";
 import { TENDER_TIMEOUT_MS, callWithTimeout } from "./timeout";
 
 const logger = new Logger();
@@ -82,25 +88,76 @@ export async function refundPluginTenderOrder(
                         `${record.label} is not loaded, so it cannot be reversed`,
                     );
                 }
-                const done = await callWithTimeout(
-                    () =>
-                        registered.reverse({
-                            order,
-                            reference: record.reference,
-                            principal: caller.principal ?? null,
-                        }),
-                    timeoutMs,
-                );
-                if (done.status !== "ok") {
-                    logger.error(
-                        `Tender "${record.tenderId}" reverse ${done.status} for order ${orderId}, reference ${record.reference}`,
-                        done.status === "error" ? done.error : undefined,
-                    );
+                const key: SettlementKey = {
+                    orderId: row.referenceId,
+                    tenderId: record.tenderId,
+                    reference: record.reference,
+                };
+                // The refund is claimed in the database before the plugin is
+                // called, so a second refund cannot call `reverse` again
+                // while this one is running or its outcome is unknown.
+                const claim = await claimRefund(key);
+                if (claim === "busy") {
                     return refuse(
-                        502,
-                        "reverse_failed",
-                        `${record.label} could not reverse the payment; the order is unchanged`,
+                        409,
+                        "refund_in_progress",
+                        `${record.label} has a refund that is still running or unresolved; check it before trying again`,
                     );
+                }
+                if (claim === "claimed") {
+                    const done = await callWithTimeout(
+                        () =>
+                            registered.reverse({
+                                order,
+                                reference: record.reference,
+                                principal: caller.principal ?? null,
+                            }),
+                        timeoutMs,
+                    );
+                    if (done.status === "ok") {
+                        await transition(key, "compensating", "reversed");
+                    } else if (done.status === "error") {
+                        // The plugin said it cannot undo this: not charged
+                        // twice by asking again, so release the claim.
+                        await transition(key, "compensating", "completed");
+                        logger.error(
+                            `Tender "${record.tenderId}" reverse failed for order ${orderId}, reference ${describeReference(record.reference)}`,
+                            done.error,
+                        );
+                        return refuse(
+                            502,
+                            "reverse_failed",
+                            `${record.label} could not reverse the payment; the order is unchanged`,
+                        );
+                    } else {
+                        // No answer: it may still go through. Keep the claim
+                        // as ambiguous and watch for the late result.
+                        await transition(key, "compensating", "ambiguous");
+                        logger.error(
+                            `Tender "${record.tenderId}" reverse timed out for order ${orderId}, reference ${describeReference(record.reference)}; further refunds wait until it is resolved`,
+                        );
+                        void done.late
+                            .then(async (late) => {
+                                if ("value" in late) {
+                                    await transition(
+                                        key,
+                                        "ambiguous",
+                                        "reversed",
+                                    );
+                                }
+                            })
+                            .catch((error) =>
+                                logger.error(
+                                    "Late refund bookkeeping failed",
+                                    error,
+                                ),
+                            );
+                        return refuse(
+                            502,
+                            "reverse_failed",
+                            `${record.label} did not answer; the refund is unresolved and the order is unchanged`,
+                        );
+                    }
                 }
                 stored = stored.map((t) =>
                     t === tender

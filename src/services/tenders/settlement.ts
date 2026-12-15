@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq, inArray, lt } from "drizzle-orm";
 import { drizzleDB } from "@/services/db/postgres";
 import { tenderSettlementsTable as table } from "@/services/db/schema";
 
@@ -75,6 +75,78 @@ export async function claimCompensation(k: SettlementKey): Promise<boolean> {
         .returning({ state: table.state });
     if (inserted) return true;
     return transition(k, "authorized", "compensating");
+}
+
+/** What `claimRefund` found: ours to reverse, already reversed, or taken. */
+export type RefundClaim = "claimed" | "reversed" | "busy";
+
+/**
+ * Takes the right to reverse a completed settlement for a staff refund.
+ * Exactly one caller gets `claimed`: a `completed` row (or none, for an order
+ * paid before settlements were recorded) moves to `compensating`. A row that
+ * is already `reversed` means the plugin has undone it and only the order's
+ * own marker is left to write. `compensating` and `ambiguous` mean another
+ * reverse is running or its outcome is unknown, so a second one must wait.
+ */
+export async function claimRefund(k: SettlementKey): Promise<RefundClaim> {
+    const [inserted] = await drizzleDB
+        .insert(table)
+        .values(row(k, "compensating"))
+        .onConflictDoNothing()
+        .returning({ state: table.state });
+    if (inserted) return "claimed";
+    if (await transition(k, "completed", "compensating")) return "claimed";
+    const [existing] = await drizzleDB
+        .select({ state: table.state })
+        .from(table)
+        .where(where(k));
+    return existing?.state === "reversed" ? "reversed" : "busy";
+}
+
+/** One settlement row as the stale report shows it. */
+export interface StaleSettlement {
+    orderId: string;
+    tenderId: string;
+    reference: string;
+    referenceHash: string;
+    state: SettlementState;
+    createdAt: Date;
+    updatedAt: Date;
+}
+
+/**
+ * Read-only: the settlements that have sat in the given states since before
+ * the cutoff, oldest first. Nothing is cleared or changed; an operator checks
+ * the plugin's ledger and resolves a row by hand.
+ * @param opts.olderThanMs only rows whose last change is at least this old
+ * @param opts.states default `compensating` and `ambiguous`
+ * @param opts.limit at most this many rows (default 100)
+ */
+export async function listStaleSettlements(opts: {
+    olderThanMs: number;
+    states?: SettlementState[];
+    limit?: number;
+}): Promise<StaleSettlement[]> {
+    const states = opts.states ?? ["compensating", "ambiguous"];
+    return (await drizzleDB
+        .select({
+            orderId: table.orderId,
+            tenderId: table.tenderId,
+            reference: table.reference,
+            referenceHash: table.referenceHash,
+            state: table.state,
+            createdAt: table.createdAt,
+            updatedAt: table.updatedAt,
+        })
+        .from(table)
+        .where(
+            and(
+                inArray(table.state, states),
+                lt(table.updatedAt, new Date(Date.now() - opts.olderThanMs)),
+            ),
+        )
+        .orderBy(asc(table.updatedAt))
+        .limit(opts.limit ?? 100)) as StaleSettlement[];
 }
 
 /**

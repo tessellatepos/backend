@@ -18,6 +18,7 @@ import {
 } from "@tessellatepos/plugin-sdk";
 import { ordersv1Endpoint } from "@/endpoints/v1/orders";
 import { paymentsv1Endpoint } from "@/endpoints/v1/payments";
+import { tenderSettlementsv1Endpoint } from "@/endpoints/v1/tenderSettlements";
 import { drizzleDB } from "@/services/db/postgres";
 import { ordersTable } from "@/services/db/schema";
 import { Plugin } from "@/plugin/plugin";
@@ -161,6 +162,7 @@ export function useTenderHarness(): TenderHarness {
         app.locals.pluginRegistry = h.registry;
         app.use("/orders", ordersv1Endpoint.router);
         app.use("/payments", paymentsv1Endpoint.router);
+        app.use("/tender-settlements", tenderSettlementsv1Endpoint.router);
         server = await new Promise((resolve) => {
             const s = app.listen(0, "127.0.0.1", () => resolve(s));
         });
