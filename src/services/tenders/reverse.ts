@@ -80,14 +80,6 @@ export async function refundPluginTenderOrder(
             for (const tender of mine) {
                 const record = tender.pluginTender!;
                 if (record.reversedAt) continue;
-                const registered = registry.getTenders().get(record.tenderId);
-                if (!registered) {
-                    return refuse(
-                        409,
-                        "tender_unavailable",
-                        `${record.label} is not loaded, so it cannot be reversed`,
-                    );
-                }
                 const key: SettlementKey = {
                     orderId: row.referenceId,
                     tenderId: record.tenderId,
@@ -105,6 +97,19 @@ export async function refundPluginTenderOrder(
                     );
                 }
                 if (claim === "claimed") {
+                    // Only a reverse that has to run needs the plugin: a
+                    // settlement already `reversed` finishes without it.
+                    const registered = registry
+                        .getTenders()
+                        .get(record.tenderId);
+                    if (!registered) {
+                        await transition(key, "compensating", "completed");
+                        return refuse(
+                            409,
+                            "tender_unavailable",
+                            `${record.label} is not loaded, so it cannot be reversed`,
+                        );
+                    }
                     const done = await callWithTimeout(
                         () =>
                             registered.reverse({
@@ -143,6 +148,11 @@ export async function refundPluginTenderOrder(
                                         key,
                                         "ambiguous",
                                         "reversed",
+                                    );
+                                } else {
+                                    logger.error(
+                                        `Tender "${record.tenderId}" reverse for order ${orderId}, reference ${describeReference(record.reference)}, failed after it timed out; the refund stays unresolved`,
+                                        late.error,
                                     );
                                 }
                             })
