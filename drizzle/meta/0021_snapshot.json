@@ -2268,7 +2268,13 @@
         },
         "reference": {
           "name": "reference",
-          "type": "varchar(255)",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "reference_hash": {
+          "name": "reference_hash",
+          "type": "varchar(64)",
           "primaryKey": false,
           "notNull": true
         },
@@ -2296,12 +2302,12 @@
       "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {
-        "tessellate-tender-settlements_order_id_tender_id_reference_pk": {
-          "name": "tessellate-tender-settlements_order_id_tender_id_reference_pk",
+        "tessellate-tender-settlements_order_id_tender_id_reference_hash_pk": {
+          "name": "tessellate-tender-settlements_order_id_tender_id_reference_hash_pk",
           "columns": [
             "order_id",
             "tender_id",
-            "reference"
+            "reference_hash"
           ]
         }
       },

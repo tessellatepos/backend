@@ -12,7 +12,9 @@ import type { RegisteredTender } from "./registry";
 import type { PluginTenderRecord } from "./record";
 import {
     claimCompensation,
+    describeReference,
     recordAuthorized,
+    recordUnrecorded,
     transition,
     type SettlementKey,
 } from "./settlement";
@@ -70,7 +72,17 @@ async function compensate(
     key: SettlementKey,
     timeoutMs: number,
 ): Promise<Compensation> {
-    if (!(await claimCompensation(key))) return "skipped";
+    try {
+        if (!(await claimCompensation(key))) return "skipped";
+    } catch (error) {
+        // Without the claim nothing may be reversed: another worker could
+        // have committed this reference.
+        logger.error(
+            `Could not claim tender "${tender.id}" reference ${describeReference(key.reference)} for order ${key.orderId}; not reversing it, settle it by hand`,
+            error,
+        );
+        return "ambiguous";
+    }
     const done = await callWithTimeout(
         () => tender.reverse({ order, reference: key.reference }),
         timeoutMs,
@@ -235,7 +247,17 @@ export async function payWithPluginTender(
             }
 
             const key = keyFor(result.reference);
-            if (!(await recordAuthorized(key))) {
+            let recorded: boolean;
+            try {
+                recorded = await recordAuthorized(key);
+            } catch (error) {
+                return refuse(
+                    500,
+                    "settlement_unrecorded",
+                    await flagUnrecorded(tender, key, error),
+                );
+            }
+            if (!recorded) {
                 // Reversed, being reversed or unresolved: not ours to use.
                 logger.error(
                     `Tender "${tender.id}" approved order ${orderId} with reference ${result.reference}, which is already settled or being reversed; not completing`,
@@ -315,6 +337,31 @@ export async function payWithPluginTender(
         );
     }
     return locked.value;
+}
+
+/**
+ * The settlement row could not be written after the plugin approved. The
+ * reference is not reversed (another worker may have committed it); a
+ * reconciliation row is attempted, and the failure is logged with the order,
+ * tender and reference either way. The order stays open.
+ * @returns the message for the till
+ */
+async function flagUnrecorded(
+    tender: RegisteredTender,
+    key: SettlementKey,
+    cause: unknown,
+): Promise<string> {
+    const what = `tender "${tender.id}" approved order ${key.orderId} with reference ${describeReference(key.reference)}`;
+    logger.error(`Could not record that ${what}`, cause);
+    try {
+        await recordUnrecorded(key);
+    } catch (error) {
+        logger.error(
+            `Could not write a reconciliation row either; ${what}: settle it by hand`,
+            error,
+        );
+    }
+    return `${tender.label} approved the payment but it could not be recorded; the order stays open, do not retry until it is settled by hand`;
 }
 
 function isApproval(value: unknown): value is { ok: true; reference: string } {
