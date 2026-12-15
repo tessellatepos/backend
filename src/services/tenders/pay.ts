@@ -93,7 +93,7 @@ async function compensate(
     }
     await transition(key, "compensating", "ambiguous");
     logger.error(
-        `Tender "${tender.id}" reverse ${done.status === "timeout" ? "timed out" : "failed"} for order ${key.orderId}, reference ${key.reference}; the reference stays blocked, settle it by hand`,
+        `Tender "${tender.id}" reverse ${done.status === "timeout" ? "timed out" : "failed"} for order ${key.orderId}, reference ${describeReference(key.reference)}; the reference stays blocked, settle it by hand`,
         done.status === "error" ? done.error : undefined,
     );
     if (done.status === "timeout") {
@@ -136,7 +136,7 @@ async function settleLateApproval(
         );
     }
     logger.error(
-        `Tender "${tender.id}" answered late for order ${key.orderId} (reference ${key.reference}) but the order stayed locked; not reversing, settle it by hand`,
+        `Tender "${tender.id}" answered late for order ${key.orderId} (reference ${describeReference(key.reference)}) but the order stayed locked; not reversing, settle it by hand`,
     );
 }
 
@@ -260,7 +260,7 @@ export async function payWithPluginTender(
             if (!recorded) {
                 // Reversed, being reversed or unresolved: not ours to use.
                 logger.error(
-                    `Tender "${tender.id}" approved order ${orderId} with reference ${result.reference}, which is already settled or being reversed; not completing`,
+                    `Tender "${tender.id}" approved order ${orderId} with reference ${describeReference(result.reference)}, which is already settled or being reversed; not completing`,
                 );
                 return refuse(
                     409,
@@ -319,7 +319,7 @@ export async function payWithPluginTender(
                 return refuse(
                     500,
                     "reversal_failed",
-                    `The order could not be completed and ${tender.label} could not be reversed (reference ${result.reference}); settle it by hand`,
+                    `The order could not be completed and ${tender.label} could not be reversed (reference ${describeReference(result.reference)}); settle it by hand`,
                 );
             }
             return refuse(
