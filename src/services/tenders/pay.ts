@@ -164,6 +164,7 @@ export async function payWithPluginTender(
                         principal: req.principal,
                         input: req.input,
                         customerId: order.customerId ?? undefined,
+                        deviceId: req.deviceId ?? undefined,
                     }),
                 timeoutMs,
             );
