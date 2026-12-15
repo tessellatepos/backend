@@ -555,18 +555,26 @@ orderRouter.get(
     },
 );
 
-// Reads one order. The order's own location is checked, as for payments. A
-// gateway credential also has to have created the order.
-// The till tenders plugins contributed, for "Select payment method".
-// Declared before "/:orderId" so "tenders" is not read as an order id.
+// The till tenders plugins contributed, for "Select payment method". Empty
+// when the active provider cannot record them, so a till never offers a
+// method that pay-plugin would refuse. Declared before "/:orderId" so
+// "tenders" is not read as an order id.
 orderRouter.get(
     "/tenders",
     requireScope("orders:write"),
     (req: Request, res: Response) => {
-        res.json({ tenders: getPluginRegistry(req).getTenders().list() });
+        const supported =
+            providerInfo[getActiveProviderId()].canPayWithPluginTenders;
+        res.json({
+            tenders: supported
+                ? getPluginRegistry(req).getTenders().list()
+                : [],
+        });
     },
 );
 
+// Reads one order. The order's own location is checked, as for payments. A
+// gateway credential also has to have created the order.
 orderRouter.get(
     "/:orderId",
     requireScope("orders:read"),
@@ -1326,7 +1334,7 @@ orderRouter.post(
             if (refuseOrderAccess(res, await checkOrderLocation(req, orderId)))
                 return;
 
-            if (getActiveProviderId() !== "local") {
+            if (!providerInfo[getActiveProviderId()].canPayWithPluginTenders) {
                 sendRefusal(res, {
                     status: 409,
                     code: "tenders_unsupported",
