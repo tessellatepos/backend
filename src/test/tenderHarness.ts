@@ -56,6 +56,7 @@ export interface TenderHarness {
     reverseCalls: TenderReverseRequest[];
     reversed: string[];
     completedEvents: string[];
+    completedContexts: { principal?: { id?: string } | null }[];
     gateMethods: string[];
     /** The scopes of the signed-in test cashier; all three unless a test narrows them. */
     scopes: string[];
@@ -152,8 +153,9 @@ export function useTenderHarness(): TenderHarness {
                 ? { ok: false, reason: h.block }
                 : { ok: true, value: undefined };
         });
-        plugin.on(events.paymentCompleted, (_order, method) => {
+        plugin.on(events.paymentCompleted, (_order, method, ctx) => {
             h.completedEvents.push(method);
+            h.completedContexts.push(ctx);
         });
         await h.registry.loadPlugin("acme", plugin);
         app.locals.pluginRegistry = h.registry;
@@ -173,11 +175,12 @@ export function useTenderHarness(): TenderHarness {
     });
 
     beforeEach(async () => {
-        await truncate("tessellate-orders");
+        await truncate("tessellate-orders", "tessellate-tender-settlements");
         h.authorizeCalls = [];
         h.reverseCalls = [];
         h.reversed = [];
         h.completedEvents = [];
+        h.completedContexts = [];
         h.gateMethods = [];
         h.block = null;
         h.scopes = ["orders:read", "orders:write", "payments:write"];

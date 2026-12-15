@@ -58,15 +58,17 @@ export async function countOpenOrders(credentialId: string): Promise<number> {
  * interleave (on this or another instance) is serialised.
  * @param key the lock's Redis key
  * @param fn the work
+ * @param waitMs how long to wait for the lock
  * @returns the result, or null when the lock could not be taken in time
  */
 export async function withRedisLock<T>(
     key: string,
     fn: () => Promise<T>,
+    waitMs: number = LOCK_WAIT_MS,
 ): Promise<{ value: T } | null> {
     const redis = await getRedisClient();
     const token = randomUUID();
-    const deadline = Date.now() + LOCK_WAIT_MS;
+    const deadline = Date.now() + waitMs;
     for (;;) {
         const won = await redis.set(key, token, {
             condition: "NX",

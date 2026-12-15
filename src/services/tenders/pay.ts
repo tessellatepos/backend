@@ -3,12 +3,19 @@ import { Logger } from "tslog";
 import type { Order, Principal } from "@tessellatepos/sdk";
 import { hooks } from "@tessellatepos/plugin-sdk/server";
 import { withRedisLock } from "@/gateway/createGuard";
+import { parseMoney } from "@tessellatepos/sdk";
 import { getOrderByAnyId, rowToOrder } from "@/services/db/orders";
 import { completeOrderFromPayment } from "@/services/processors/completeOrder";
 import { pluginContext } from "@/utils/pluginContext";
 import type { TessellatePluginRegistry } from "@/utils/registry/plugin/pluginRegistry";
 import type { RegisteredTender } from "./registry";
-import { pluginTendersOf, type PluginTenderRecord } from "./record";
+import type { PluginTenderRecord } from "./record";
+import {
+    claimCompensation,
+    recordAuthorized,
+    transition,
+    type SettlementKey,
+} from "./settlement";
 import { TENDER_TIMEOUT_MS, callWithTimeout } from "./timeout";
 
 const logger = new Logger();
@@ -41,74 +48,84 @@ const refuse = (
     message: string,
 ): PayWithTenderResult => ({ ok: false, status, code, message });
 
+/** How a late approval waits for the order lock before it gives up. */
+export const lateSettlement = {
+    lockWaitMs: 5_000,
+    attempts: 6,
+    backoffMs: 500,
+};
+
+type Compensation = "reversed" | "ambiguous" | "skipped";
+
 /**
- * Undoes an authorization the host cannot keep. Best effort: a failure is
- * logged with the reference so someone can settle it by hand.
- * @returns true when the plugin reversed it
+ * Undoes an authorization the host cannot keep. The settlement row is
+ * claimed `compensating` first, so only one caller ever reverses a reference
+ * and a retry cannot reuse it. A reverse that fails or times out leaves the
+ * row `ambiguous`: it stays blocked and is logged for an operator.
+ * @returns what became of the reference; `skipped` when someone else owns it
  */
-async function reverseQuietly(
+async function compensate(
     tender: RegisteredTender,
     order: Order,
-    reference: string,
+    key: SettlementKey,
     timeoutMs: number,
-): Promise<boolean> {
+): Promise<Compensation> {
+    if (!(await claimCompensation(key))) return "skipped";
     const done = await callWithTimeout(
-        () => tender.reverse({ order, reference }),
+        () => tender.reverse({ order, reference: key.reference }),
         timeoutMs,
     );
-    if (done.status === "ok") return true;
+    if (done.status === "ok") {
+        await transition(key, "compensating", "reversed");
+        return "reversed";
+    }
+    await transition(key, "compensating", "ambiguous");
     logger.error(
-        `Tender "${tender.id}" reverse ${done.status === "timeout" ? "timed out" : "failed"} for order ${order.referenceId ?? order.id}, reference ${reference}; settle it by hand`,
+        `Tender "${tender.id}" reverse ${done.status === "timeout" ? "timed out" : "failed"} for order ${key.orderId}, reference ${key.reference}; the reference stays blocked, settle it by hand`,
         done.status === "error" ? done.error : undefined,
     );
-    return false;
+    if (done.status === "timeout") {
+        // A reverse that finishes after the deadline resolves the doubt.
+        void done.late
+            .then(async (late) => {
+                if ("value" in late) {
+                    await transition(key, "ambiguous", "reversed");
+                }
+            })
+            .catch((error) =>
+                logger.error("Late reverse bookkeeping failed", error),
+            );
+    }
+    return "ambiguous";
 }
 
 /**
- * @returns true when the order records this tender and reference. For one
- * order that is the same settlement (plugin-sdk's `Tender` contract), so it
- * must not be reversed.
- */
-function recordsSettlement(
-    tenders: unknown,
-    tenderId: string,
-    reference: string,
-): boolean {
-    return pluginTendersOf(tenders).some(
-        (t) =>
-            t.pluginTender?.tenderId === tenderId &&
-            t.pluginTender.reference === reference,
-    );
-}
-
-/**
- * Handles an `authorize` that approved after the host gave up: kept if the
- * order records that settlement (a retry returned the same reference),
- * otherwise reversed. Decided under the order lock. If the lock cannot be
- * taken the outcome is unknown, so it is logged to settle by hand.
+ * Handles an `authorize` that approved after the host gave up. Under the
+ * order lock (so a retry in flight finishes first) the reference is reversed
+ * unless the settlement table says it is the retry's: a completed, reversed
+ * or already claimed reference is left alone. A busy lock is retried with
+ * backoff, not dropped.
  */
 async function settleLateApproval(
     tender: RegisteredTender,
-    orderId: string,
     order: Order,
-    reference: string,
+    key: SettlementKey,
     timeoutMs: number,
 ): Promise<void> {
-    const locked = await withRedisLock(`tender-lock:${orderId}`, async () => {
-        const row = await getOrderByAnyId(orderId);
-        if (recordsSettlement(row?.tenders, tender.id, reference)) {
-            logger.info(
-                `Tender "${tender.id}" answered late for order ${orderId} with reference ${reference}, which the order already records; keeping it`,
-            );
-            return;
-        }
-        await reverseQuietly(tender, order, reference, timeoutMs);
-    });
-    if (!locked) {
-        logger.error(
-            `Tender "${tender.id}" answered late for order ${orderId} (reference ${reference}) but the order stayed locked; not reversing, settle it by hand`,
+    for (let attempt = 0; attempt < lateSettlement.attempts; attempt++) {
+        const locked = await withRedisLock(
+            `tender-lock:${key.orderId}`,
+            () => compensate(tender, order, key, timeoutMs),
+            lateSettlement.lockWaitMs,
+        );
+        if (locked) return;
+        await new Promise((resolve) =>
+            setTimeout(resolve, lateSettlement.backoffMs * 2 ** attempt),
         );
     }
+    logger.error(
+        `Tender "${tender.id}" answered late for order ${key.orderId} (reference ${key.reference}) but the order stayed locked; not reversing, settle it by hand`,
+    );
 }
 
 /**
@@ -142,8 +159,9 @@ export async function payWithPluginTender(
                 );
             }
             const order = rowToOrder(row);
-            const total = order.totalMoney;
-            if (!total || total.amount == null) {
+            // What the plugin is asked to charge; completion must match it.
+            const total = parseMoney(row.totalMoney);
+            if (!total) {
                 return refuse(409, "order_not_payable", "Order has no total");
             }
 
@@ -157,6 +175,11 @@ export async function payWithPluginTender(
                 return refuse(400, "payment_blocked", gate.reason);
             }
 
+            const keyFor = (reference: string): SettlementKey => ({
+                orderId,
+                tenderId: tender.id,
+                reference,
+            });
             const attempt = await callWithTimeout(
                 () =>
                     tender.authorize({
@@ -174,17 +197,23 @@ export async function payWithPluginTender(
                 );
                 // If it answers later with a charge, undo it unless a retry
                 // settled the order with that same reference.
-                void attempt.late.then(async (late) => {
-                    if ("value" in late && isApproval(late.value)) {
-                        await settleLateApproval(
-                            tender,
-                            orderId,
-                            order,
-                            late.value.reference,
-                            timeoutMs,
-                        );
-                    }
-                });
+                void attempt.late
+                    .then(async (late) => {
+                        if ("value" in late && isApproval(late.value)) {
+                            await settleLateApproval(
+                                tender,
+                                order,
+                                keyFor(late.value.reference),
+                                timeoutMs,
+                            );
+                        }
+                    })
+                    .catch((error) =>
+                        logger.error(
+                            `Settling a late approval for order ${orderId} failed`,
+                            error,
+                        ),
+                    );
                 return refuse(
                     402,
                     "declined",
@@ -205,6 +234,18 @@ export async function payWithPluginTender(
                 return refuse(402, "declined", reason);
             }
 
+            const key = keyFor(result.reference);
+            if (!(await recordAuthorized(key))) {
+                // Reversed, being reversed or unresolved: not ours to use.
+                logger.error(
+                    `Tender "${tender.id}" approved order ${orderId} with reference ${result.reference}, which is already settled or being reversed; not completing`,
+                );
+                return refuse(
+                    409,
+                    "settlement_unresolved",
+                    `${tender.label} returned a reference that is being reversed; try again`,
+                );
+            }
             const record: PluginTenderRecord = {
                 tenderId: tender.id,
                 pluginName: tender.plugin,
@@ -217,7 +258,10 @@ export async function payWithPluginTender(
                     orderId,
                     {
                         paymentId: result.reference,
+                        amount: total,
                         deviceId: req.deviceId,
+                        settlement: key,
+                        caller: req.caller,
                         tender: {
                             type: tender.type,
                             fields: {
@@ -241,28 +285,15 @@ export async function payWithPluginTender(
                 return { ok: true, order: completed.order };
             }
 
-            // Same ownership rule as a late approval: never reverse a
-            // settlement the order records. (Under the lock taken above.)
-            const current = await getOrderByAnyId(orderId);
-            if (
-                recordsSettlement(current?.tenders, tender.id, result.reference)
-            ) {
-                logger.warn(
-                    `Tender "${tender.id}" reference ${result.reference} is already recorded on order ${orderId}; not reversing`,
-                );
+            const undone = await compensate(tender, order, key, timeoutMs);
+            if (undone === "skipped") {
                 return refuse(
                     409,
                     "order_not_payable",
                     "Only an open, unpaid order can be paid",
                 );
             }
-            const reversed = await reverseQuietly(
-                tender,
-                order,
-                result.reference,
-                timeoutMs,
-            );
-            if (!reversed) {
+            if (undone === "ambiguous") {
                 return refuse(
                     500,
                     "reversal_failed",
