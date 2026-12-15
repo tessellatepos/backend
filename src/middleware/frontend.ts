@@ -127,14 +127,9 @@ export function frontendPages(dir: string): RequestHandler {
     };
 }
 
-/**
- * Static files, then the app's entry page for any other page path. Mount after
- * every API route so those win.
- * @param dir the frontend directory, as resolveFrontendDir returns it
- * @returns middleware to mount in order
- */
-export function frontendFallback(dir: string): RequestHandler[] {
-    const root = realpathSync(dir);
+// The mounted directory is the containment boundary. Cache headers are
+// relative to the whole build, even when Express strips the /assets prefix.
+function staticFiles(dir: string, root: string): RequestHandler[] {
     // express.static refuses `..` but follows symlinks. Refuse any file whose
     // real path is outside the frontend directory.
     const contained: RequestHandler = (req, res, next) => {
@@ -165,7 +160,7 @@ export function frontendFallback(dir: string): RequestHandler[] {
         redirect: false,
         setHeaders(res, filePath) {
             const relative = `/${path
-                .relative(root, filePath)
+                .relative(dir, filePath)
                 .split(path.sep)
                 .join("/")}`;
             res.setHeader(
@@ -176,6 +171,32 @@ export function frontendFallback(dir: string): RequestHandler[] {
             );
         },
     });
+    return [contained, files];
+}
+
+/**
+ * Mount at /assets before authentication. Missing bundles and directory
+ * requests end here so they cannot reach the API or the app entry page.
+ * @param dir the canonical frontend directory from resolveFrontendDir
+ * @returns the static handlers followed by a terminal 404
+ */
+export function frontendAssets(dir: string): RequestHandler[] {
+    return [
+        ...staticFiles(dir, path.join(dir, "assets")),
+        (_req, res) => {
+            res.sendStatus(404);
+        },
+    ];
+}
+
+/**
+ * Static files, then the app's entry page for any other page path. Mount after
+ * every API route so those win.
+ * @param dir the frontend directory, as resolveFrontendDir returns it
+ * @returns middleware to mount in order
+ */
+export function frontendFallback(dir: string): RequestHandler[] {
+    const root = realpathSync(dir);
     const entry: RequestHandler = (req, res, next) => {
         if (
             !isReadMethod(req) ||
@@ -189,5 +210,5 @@ export function frontendFallback(dir: string): RequestHandler[] {
         }
         sendIndex(root, res, next);
     };
-    return [contained, files, entry];
+    return [...staticFiles(root, root), entry];
 }

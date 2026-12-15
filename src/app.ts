@@ -15,6 +15,7 @@ import { buildGatewayRegistry } from "@/gateway/registry";
 import { populateGatewayRouter } from "@/gateway/router";
 import { processorWebhookHandler } from "@/services/processors/inbound";
 import {
+    frontendAssets,
     frontendFallback,
     frontendPages,
     resolveFrontendDir,
@@ -44,6 +45,11 @@ export function createApp(): Express {
         processorWebhookHandler(),
     );
     app.use(express.json());
+    // Public build assets never need a session, including on a cache miss.
+    const frontendDir = resolveFrontendDir();
+    app.locals.frontendDir = frontendDir;
+    if (frontendDir) app.use("/assets", ...frontendAssets(frontendDir));
+
     // Resolves req.principal; guards (requireScope) decide what to reject.
     app.use(authenticate);
 
@@ -52,11 +58,7 @@ export function createApp(): Express {
         res.json({ status: "ok" });
     });
 
-    // Optional: serve the built frontend (FRONTEND_DIR). The root page and
-    // plugin page navigations must be claimed before the routes; the static
-    // files and the entry-page fallback are mounted last, in mountApiRoutes.
-    const frontendDir = resolveFrontendDir();
-    app.locals.frontendDir = frontendDir;
+    // Claim root and plugin page navigations before the API routes.
     if (frontendDir) app.use(frontendPages(frontendDir));
     return app;
 }
@@ -82,7 +84,7 @@ export function mountApiRoutes(
     populateGatewayRouter(
         buildGatewayRegistry(list, pluginApi.gatewayEntries()),
     );
-    // Last, so every API route wins over a static file or the entry page.
+    // API routes win over the remaining static files and the entry page.
     const frontendDir = app.locals.frontendDir as string | null | undefined;
     if (frontendDir) app.use(...frontendFallback(frontendDir));
     return apiRegistry;
