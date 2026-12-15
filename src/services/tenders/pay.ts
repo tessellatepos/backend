@@ -65,12 +65,9 @@ async function reverseQuietly(
 }
 
 /**
- * @param tenders an order's stored tenders
- * @param tenderId the plugin tender's id
- * @param reference what `authorize` returned
- * @returns true when the order already records that settlement. For one
- * order the same reference from the same tender is the same settlement (the
- * contract in plugin-sdk's `Tender`), so the host must not reverse it.
+ * @returns true when the order records this tender and reference. For one
+ * order that is the same settlement (plugin-sdk's `Tender` contract), so it
+ * must not be reversed.
  */
 function recordsSettlement(
     tenders: unknown,
@@ -85,13 +82,10 @@ function recordsSettlement(
 }
 
 /**
- * Deals with an `authorize` that approved after the host gave up waiting. If
- * the order now records that very settlement (a retry returned the same
- * reference and completed the order) it is kept; otherwise nothing records
- * it and it is reversed. Decided under the order lock, so a payment that is
- * still being taken is never misjudged. When the lock cannot be taken the
- * outcome is unknown and reversing could undo a real payment, so it is
- * logged for someone to settle by hand.
+ * Handles an `authorize` that approved after the host gave up: kept if the
+ * order records that settlement (a retry returned the same reference),
+ * otherwise reversed. Decided under the order lock. If the lock cannot be
+ * taken the outcome is unknown, so it is logged to settle by hand.
  */
 async function settleLateApproval(
     tender: RegisteredTender,

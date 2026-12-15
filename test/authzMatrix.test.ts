@@ -355,6 +355,9 @@ const AUTHZ_MATRIX: Record<string, MatrixRow> = {
     "POST /api/v1/orders/:orderId/pay-cash": OWNER_MANAGER_CASHIER_DEVICE(),
     "POST /api/v1/orders/:orderId/pay-mobile-reader":
         OWNER_MANAGER_CASHIER_DEVICE(),
+    "GET /api/v1/orders/tenders": OWNER_MANAGER_CASHIER_DEVICE(),
+    "POST /api/v1/orders/:orderId/pay-plugin/:tenderId":
+        OWNER_MANAGER_CASHIER_DEVICE(),
 
     // ── /api/v1/payments ────────────────────────────────────────────────────
     "GET /api/v1/payments/status": OWNER_MANAGER(),
