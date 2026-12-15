@@ -115,7 +115,8 @@ export async function getDashboardSummary(
         }>(sql`
             SELECT COALESCE(t->>'type', 'OTHER') AS type,
                    t->'pluginTender'->>'tenderId' AS tender_id,
-                   t->'pluginTender'->>'label' AS label,
+                   (ARRAY_AGG(t->'pluginTender'->>'label'
+                              ORDER BY created_at DESC, reference_id))[1] AS label,
                    COALESCE(t->'amountMoney'->>'currency', 'USD') AS currency,
                    COUNT(*)::text AS n,
                    COALESCE(SUM((t->'amountMoney'->>'amount')::bigint), 0)::text AS total
@@ -125,7 +126,7 @@ export async function getDashboardSummary(
                           THEN tenders ELSE '[]'::jsonb END
                  ) AS t
             WHERE ${where} AND ${inWindow}
-            GROUP BY 1, 2, 3, 4
+            GROUP BY 1, 2, 4
             ORDER BY SUM((t->'amountMoney'->>'amount')::bigint) DESC, type, tender_id`),
         drizzleDB.execute<{ n: string }>(sql`
             SELECT COUNT(*)::text AS n FROM "tessellate-orders"
