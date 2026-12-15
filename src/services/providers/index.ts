@@ -28,12 +28,14 @@ export const providerInfo: Record<ProviderId, ProviderInfo> = {
         requiresTerminalDevice: true,
         canManageStorefronts: false,
         canManageCatalog: false,
+        canPayWithPluginTenders: false,
     },
     local: {
         id: "local",
         requiresTerminalDevice: false,
         canManageStorefronts: true,
         canManageCatalog: true,
+        canPayWithPluginTenders: true,
     },
 };
 

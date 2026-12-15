@@ -27,6 +27,8 @@ export interface ProviderInfo {
     canManageStorefronts: boolean;
     /** Items, variations and categories can be created and edited here. */
     canManageCatalog: boolean;
+    /** Orders can be settled with a tender a plugin registered. */
+    canPayWithPluginTenders: boolean;
 }
 
 /**
