@@ -52,6 +52,8 @@ export interface TenderHarness {
     reversed: string[];
     completedEvents: string[];
     gateMethods: string[];
+    /** The scopes of the signed-in test cashier; all three unless a test narrows them. */
+    scopes: string[];
     block: string | null;
     behaviour: TenderBehaviour;
     call(
@@ -90,7 +92,7 @@ export function useTenderHarness(): TenderHarness {
                 id: "test-cashier",
                 display_name: "Test Cashier",
                 roles: ["cashier"],
-                scopes: ["orders:read", "orders:write", "payments:write"],
+                scopes: h.scopes,
                 location_ids: "all",
             } as typeof req.principal;
             next();
@@ -155,6 +157,7 @@ export function useTenderHarness(): TenderHarness {
         h.completedEvents = [];
         h.gateMethods = [];
         h.block = null;
+        h.scopes = ["orders:read", "orders:write", "payments:write"];
         h.behaviour = {
             authorize: approve,
             reverse: async (reference) => {

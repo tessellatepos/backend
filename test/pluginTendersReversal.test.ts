@@ -1,6 +1,8 @@
 import "@/test/localProvider";
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { sql } from "drizzle-orm";
+import { drizzleDB } from "@/services/db/postgres";
 import { getOrderById } from "@/services/db/orders";
 import { getDashboardSummary } from "@/services/dashboard";
 import { setActiveProvider } from "@/services/providers";
@@ -53,6 +55,33 @@ describe("plugin tenders: reversal, reports and provider support", () => {
                 listed.body.orders.map((o: { id: string }) => o.id),
                 [b],
             );
+        });
+    });
+
+    describe("dashboard grouping", () => {
+        it("shows one line per tender id, with the newest label, when a label changed within the window", async () => {
+            const a = await h.createOrder();
+            const b = await h.createOrder();
+            assert.equal((await h.pay(a)).status, 200);
+            assert.equal((await h.pay(b)).status, 200);
+            // The plugin renamed the tender between the two payments.
+            await drizzleDB.execute(sql`
+                UPDATE "tessellate-orders"
+                SET tenders = jsonb_set(tenders, '{0,pluginTender,label}', '"Member tab"')
+                WHERE reference_id = ${b}`);
+
+            const summary = await getDashboardSummary({
+                from: new Date(Date.now() - 3600_000),
+                to: new Date(Date.now() + 3600_000),
+                locationIds: [LOC],
+            });
+            const lines = summary.paymentMethods.filter(
+                (p) => p.tenderId === "acme-tab",
+            );
+            assert.equal(lines.length, 1);
+            assert.equal(lines[0].label, "Member tab");
+            assert.equal(lines[0].count, 2);
+            assert.equal(lines[0].total.amount, "1400");
         });
     });
 
@@ -116,6 +145,7 @@ describe("plugin tenders: reversal, reports and provider support", () => {
         });
 
         it("lists no tenders when the active provider refuses them, with only orders:write", async () => {
+            h.scopes = ["orders:write"];
             await setActiveProvider("square");
             const res = await h.call("GET", "/orders/tenders");
             assert.equal(res.status, 200);
