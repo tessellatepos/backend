@@ -1309,12 +1309,10 @@ orderRouter.post(
 );
 
 /**
- * Pays an open order with a tender a plugin registered (a house account, for
- * example): `beforePayment`, the tender's `authorize`, then the order is
- * completed with the tender's type (ACCOUNT or OTHER) and `paymentCompleted`
- * fires. Body: `{ input?, deviceId? }`; `input` goes to `authorize` as is.
- * Only for the local provider: a Square order cannot record a non-Square
- * tender, so it is refused with 409 tenders_unsupported.
+ * Pays an open order with a plugin tender: `beforePayment`, the tender's
+ * `authorize`, then the order completes with the tender's type (ACCOUNT or
+ * OTHER). Body: `{ input?, deviceId? }`; `input` goes to `authorize` as is.
+ * Local provider only: otherwise 409 tenders_unsupported.
  */
 orderRouter.post(
     "/:orderId/pay-plugin/:tenderId",
