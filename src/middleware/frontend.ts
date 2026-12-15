@@ -5,16 +5,19 @@
  * hashed assets, a fallback to the app's entry page, and plugin page
  * navigations that reach the app instead of the plugin dispatcher.
  *
- * Off unless FRONTEND_DIR names a directory containing index.html.
+ * Off unless FRONTEND_DIR names a directory containing an index.html file.
  */
-import { existsSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
+import { Logger } from "tslog";
 import express, {
     type NextFunction,
     type Request,
     type RequestHandler,
     type Response,
 } from "express";
+
+const logger = new Logger();
 
 /** Path prefixes owned by the backend. An unknown path under one is a 404, never the app. */
 const BACKEND_PREFIXES = [
@@ -35,20 +38,40 @@ const ASSET_EXTENSION =
 const IMMUTABLE_PREFIX = "/assets/";
 
 /** `/plugins/<name>` and its sub-paths, except `<name>/api` and `<name>/assets`. */
-const PLUGIN_PAGE = /^\/plugins\/[^/]+(?:\/(?!(?:api|assets)(?:\/|$))|\/?$)/;
+const PLUGIN_PAGE = /^\/plugins\/[^/]+(?:\/(?!(?:api|assets)(?:\/|$))|\/?$)/i;
 
 /**
  * Reads FRONTEND_DIR.
  * @param env the environment to read
- * @returns the absolute directory when it holds an index.html, otherwise null
+ * @returns the directory's real path when it holds an index.html file,
+ * otherwise null
  */
 export function resolveFrontendDir(
     env: NodeJS.ProcessEnv = process.env,
 ): string | null {
     const dir = env.FRONTEND_DIR?.trim();
-    if (!dir) return null;
-    const resolved = path.resolve(dir);
-    return existsSync(path.join(resolved, "index.html")) ? resolved : null;
+    if (!dir) {
+        logger.debug("FRONTEND_DIR unset: not serving the frontend");
+        return null;
+    }
+    let root: string;
+    try {
+        root = realpathSync(path.resolve(dir));
+        if (!statSync(path.join(root, "index.html")).isFile())
+            throw new Error();
+    } catch {
+        logger.warn(
+            `FRONTEND_DIR=${dir} has no index.html file: not serving the frontend`,
+        );
+        return null;
+    }
+    logger.info(`Serving the frontend from ${root}`);
+    return root;
+}
+
+/** Collapses repeated leading slashes, which Express leaves in req.path. */
+function normalise(requestPath: string): string {
+    return requestPath.replace(/^\/+/, "/");
 }
 
 function isReadMethod(req: Request): boolean {
@@ -59,8 +82,14 @@ function wantsHtml(req: Request): boolean {
     return /text\/html/i.test(req.headers.accept ?? "");
 }
 
+/** True unless the client names only non-HTML types, like application/json. */
+function acceptsHtml(req: Request): boolean {
+    const accept = req.headers.accept;
+    return !accept || /text\/html|\*\/\*/i.test(accept);
+}
+
 function underBackendPrefix(requestPath: string): boolean {
-    const p = requestPath.toLowerCase();
+    const p = normalise(requestPath).toLowerCase();
     return BACKEND_PREFIXES.some(
         (prefix) => p === prefix || p.startsWith(`${prefix}/`),
     );
@@ -86,7 +115,8 @@ export function frontendPages(dir: string): RequestHandler {
         if (
             isReadMethod(req) &&
             wantsHtml(req) &&
-            (req.path === "/" || PLUGIN_PAGE.test(req.path))
+            (normalise(req.path) === "/" ||
+                PLUGIN_PAGE.test(normalise(req.path)))
         ) {
             sendIndex(dir, res, next);
             return;
@@ -98,15 +128,33 @@ export function frontendPages(dir: string): RequestHandler {
 /**
  * Static files, then the app's entry page for any other page path. Mount after
  * every API route so those win.
- * @param dir the frontend directory
+ * @param dir the frontend directory, as resolveFrontendDir returns it
  * @returns middleware to mount in order
  */
 export function frontendFallback(dir: string): RequestHandler[] {
-    const files = express.static(dir, {
+    const root = realpathSync(dir);
+    // express.static refuses `..` but follows symlinks. Refuse any file whose
+    // real path is outside the frontend directory.
+    const contained: RequestHandler = (req, res, next) => {
+        if (!isReadMethod(req)) return next();
+        let real: string;
+        try {
+            real = realpathSync(path.join(root, decodeURIComponent(req.path)));
+        } catch {
+            return next();
+        }
+        if (real !== root && !real.startsWith(root + path.sep)) {
+            res.sendStatus(404);
+            return;
+        }
+        next();
+    };
+    const files = express.static(root, {
         index: false,
+        redirect: false,
         setHeaders(res, filePath) {
             const relative = `/${path
-                .relative(dir, filePath)
+                .relative(root, filePath)
                 .split(path.sep)
                 .join("/")}`;
             res.setHeader(
@@ -120,14 +168,15 @@ export function frontendFallback(dir: string): RequestHandler[] {
     const entry: RequestHandler = (req, res, next) => {
         if (
             !isReadMethod(req) ||
+            !acceptsHtml(req) ||
             underBackendPrefix(req.path) ||
-            req.path.toLowerCase().startsWith("/plugins/") ||
+            normalise(req.path).toLowerCase().startsWith("/plugins/") ||
             ASSET_EXTENSION.test(req.path)
         ) {
             next();
             return;
         }
-        sendIndex(dir, res, next);
+        sendIndex(root, res, next);
     };
-    return [files, entry];
+    return [contained, files, entry];
 }

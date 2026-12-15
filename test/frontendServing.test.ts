@@ -1,6 +1,13 @@
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+    mkdirSync,
+    mkdtempSync,
+    realpathSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -13,12 +20,36 @@ import { startTestApp, type TestApp } from "./helpers/app";
 const HTML = { accept: "text/html,application/xhtml+xml" };
 
 describe("serving the built frontend", () => {
+    let outside: string;
     let dir: string;
     let server: TestApp;
 
     before(async () => {
-        dir = mkdtempSync(path.join(tmpdir(), "frontend-"));
+        // A secret beside the frontend directory, reachable only by symlink.
+        outside = mkdtempSync(path.join(tmpdir(), "frontend-outside-"));
+        writeFileSync(path.join(outside, "secret.txt"), "secret");
+        mkdirSync(path.join(outside, "secret-dir"));
+        writeFileSync(path.join(outside, "secret-dir", "a.txt"), "secret");
+        dir = path.join(outside, "site");
+        mkdirSync(dir);
         mkdirSync(path.join(dir, "assets"));
+        symlinkSync(
+            path.join(outside, "secret.txt"),
+            path.join(dir, "link.txt"),
+        );
+        symlinkSync(
+            path.join(outside, "secret.txt"),
+            path.join(dir, "assets", "link.js"),
+        );
+        symlinkSync(
+            path.join(outside, "secret-dir"),
+            path.join(dir, "linkdir"),
+        );
+        writeFileSync(path.join(dir, "inside.txt"), "inside");
+        symlinkSync(
+            path.join(dir, "inside.txt"),
+            path.join(dir, "ok-link.txt"),
+        );
         writeFileSync(path.join(dir, "index.html"), "<html>app</html>");
         writeFileSync(path.join(dir, "vite.svg"), "<svg/>");
         writeFileSync(path.join(dir, "assets", "app-abc123.js"), "1;");
@@ -31,8 +62,10 @@ describe("serving the built frontend", () => {
             app.get("/health", (_req, res) => {
                 res.json({ status: "ok" });
             });
-            // Stands in for the plugin dispatcher, which needs a login.
-            app.use("/plugins/:name", (_req, res) => {
+            // Stands in for the plugin dispatcher, which needs a login. A
+            // signed-in request to an unknown plugin route falls through.
+            app.use("/plugins/:name", (req, res, next) => {
+                if (req.headers.authorization) return next();
                 res.status(401).json({ message: "dispatcher" });
             });
             app.use(...frontendFallback(dir));
@@ -41,7 +74,7 @@ describe("serving the built frontend", () => {
 
     after(async () => {
         await server.close();
-        rmSync(dir, { recursive: true, force: true });
+        rmSync(outside, { recursive: true, force: true });
     });
 
     const get = (p: string, headers: Record<string, string> = {}) =>
@@ -105,6 +138,50 @@ describe("serving the built frontend", () => {
         assert.equal(res.status, 404);
     });
 
+    it("never serves a file whose real path is outside the directory", async () => {
+        for (const p of [
+            "/link.txt",
+            "/assets/link.js",
+            "/linkdir/a.txt",
+            "/../secret.txt",
+            "/%2e%2e/secret.txt",
+            "/assets/%2e%2e/%2e%2e/secret.txt",
+            `/${encodeURIComponent(path.join(outside, "secret.txt"))}`,
+        ]) {
+            const res = await get(p, HTML);
+            const body = await res.text();
+            assert.notEqual(body, "secret", p);
+        }
+    });
+
+    it("still serves a symlink that stays inside the directory", async () => {
+        const res = await get("/ok-link.txt");
+        assert.equal(res.status, 200);
+        assert.equal(await res.text(), "inside");
+    });
+
+    it("does not redirect a directory path", async () => {
+        const res = await get("/assets", { ...HTML });
+        assert.notEqual(res.status, 301);
+    });
+
+    it("keeps explicit non-HTML requests for app routes with the backend", async () => {
+        const res = await get("/pos/checkout", { accept: "application/json" });
+        assert.equal(res.status, 404);
+    });
+
+    it("leaves backend paths with doubled leading slashes to the backend", async () => {
+        for (const p of [
+            "//api/v1/missing",
+            "///gateway/v1/x",
+            "//plugins/loyalty/api/summary",
+        ]) {
+            const res = await get(p, HTML);
+            assert.equal(res.status, 404, p);
+            assert.notEqual(await res.text(), "<html>app</html>", p);
+        }
+    });
+
     describe("plugin pages", () => {
         it("sends an HTML navigation to a plugin page to the app", async () => {
             for (const p of [
@@ -127,6 +204,26 @@ describe("serving the built frontend", () => {
                 const res = await get(p, HTML);
                 assert.equal(res.status, 401, p);
             }
+        });
+
+        it("keeps a plugin's api and assets with the backend in any case", async () => {
+            for (const p of [
+                "/plugins/loyalty/API/summary",
+                "/plugins/loyalty/Api",
+                "/plugins/loyalty/ASSETS/client.js",
+            ]) {
+                const res = await get(p, HTML);
+                assert.equal(res.status, 401, p);
+            }
+        });
+
+        it("answers an unknown signed-in plugin api route with 404, not the app", async () => {
+            const res = await get("/plugins/loyalty/api/missing", {
+                ...HTML,
+                authorization: "Bearer test",
+            });
+            assert.equal(res.status, 404);
+            assert.notEqual(await res.text(), "<html>app</html>");
         });
 
         it("keeps non-HTML requests under a plugin with the backend", async () => {
@@ -160,8 +257,24 @@ describe("resolveFrontendDir", () => {
         assert.equal(resolveFrontendDir({ FRONTEND_DIR: dir }), null);
     });
 
-    it("returns the resolved directory when index.html exists", () => {
+    it("is off when the directory does not exist", () => {
+        assert.equal(
+            resolveFrontendDir({ FRONTEND_DIR: path.join(dir, "nope") }),
+            null,
+        );
+    });
+
+    it("is off when index.html is a directory", () => {
+        const odd = path.join(dir, "odd");
+        mkdirSync(path.join(odd, "index.html"), { recursive: true });
+        assert.equal(resolveFrontendDir({ FRONTEND_DIR: odd }), null);
+    });
+
+    it("returns the real directory when index.html exists", () => {
         writeFileSync(path.join(dir, "index.html"), "x");
-        assert.equal(resolveFrontendDir({ FRONTEND_DIR: dir }), dir);
+        assert.equal(
+            resolveFrontendDir({ FRONTEND_DIR: dir }),
+            realpathSync(dir),
+        );
     });
 });
