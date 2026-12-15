@@ -384,6 +384,9 @@ const AUTHZ_MATRIX: Record<string, MatrixRow> = {
     "GET /api/v1/plugins-install/hosts": OWNER_ONLY(),
     "DELETE /api/v1/plugins-install/hosts/:host": OWNER_ONLY(),
 
+    // ── /api/v1/tender-settlements ──────────────────────────────────────────
+    "GET /api/v1/tender-settlements/stale": OWNER_ONLY(),
+
     // ── /api/v1/setup ───────────────────────────────────────────────────────
     "GET /api/v1/setup/status": PUBLIC_INTERNAL(),
     "POST /api/v1/setup/owner": PUBLIC_INTERNAL(),
