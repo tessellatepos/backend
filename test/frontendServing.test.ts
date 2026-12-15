@@ -154,6 +154,13 @@ describe("serving the built frontend", () => {
         }
     });
 
+    it("rejects a malformed URI with 400 before static serving", async () => {
+        for (const p of ["/%E0%A4%A", "/assets/%zz.js", "/%"]) {
+            const res = await get(p, HTML);
+            assert.equal(res.status, 400, p);
+        }
+    });
+
     it("still serves a symlink that stays inside the directory", async () => {
         const res = await get("/ok-link.txt");
         assert.equal(res.status, 200);
@@ -268,6 +275,17 @@ describe("resolveFrontendDir", () => {
         const odd = path.join(dir, "odd");
         mkdirSync(path.join(odd, "index.html"), { recursive: true });
         assert.equal(resolveFrontendDir({ FRONTEND_DIR: odd }), null);
+    });
+
+    it("is off when index.html is a symlink out of the directory", () => {
+        const linked = path.join(dir, "linked");
+        mkdirSync(linked);
+        writeFileSync(path.join(dir, "outside.html"), "x");
+        symlinkSync(
+            path.join(dir, "outside.html"),
+            path.join(linked, "index.html"),
+        );
+        assert.equal(resolveFrontendDir({ FRONTEND_DIR: linked }), null);
     });
 
     it("returns the real directory when index.html exists", () => {

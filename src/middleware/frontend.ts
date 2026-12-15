@@ -57,7 +57,9 @@ export function resolveFrontendDir(
     let root: string;
     try {
         root = realpathSync(path.resolve(dir));
-        if (!statSync(path.join(root, "index.html")).isFile())
+        // index.html must be a file inside the directory, not a symlink out.
+        const index = realpathSync(path.join(root, "index.html"));
+        if (!index.startsWith(root + path.sep) || !statSync(index).isFile())
             throw new Error();
     } catch {
         logger.warn(
@@ -137,10 +139,19 @@ export function frontendFallback(dir: string): RequestHandler[] {
     // real path is outside the frontend directory.
     const contained: RequestHandler = (req, res, next) => {
         if (!isReadMethod(req)) return next();
+        let decoded: string;
+        try {
+            decoded = decodeURIComponent(req.path);
+        } catch {
+            res.sendStatus(400);
+            return;
+        }
         let real: string;
         try {
-            real = realpathSync(path.join(root, decodeURIComponent(req.path)));
+            real = realpathSync(path.join(root, decoded));
         } catch {
+            // Not on disk: static serving finds nothing and the entry page
+            // or a 404 answers.
             return next();
         }
         if (real !== root && !real.startsWith(root + path.sep)) {
