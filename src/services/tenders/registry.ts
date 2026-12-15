@@ -49,6 +49,17 @@ export class PluginTenderRegistry {
     }
 
     /**
+     * Removes every tender a plugin registered, by the owner recorded at
+     * registration rather than by anything the plugin can still change.
+     * @param pluginName the owning plugin
+     */
+    removePlugin(pluginName: string): void {
+        for (const [id, t] of this.tenders) {
+            if (t.plugin === pluginName) this.tenders.delete(id);
+        }
+    }
+
+    /**
      * @param id a tender id
      * @returns the tender, or undefined
      */

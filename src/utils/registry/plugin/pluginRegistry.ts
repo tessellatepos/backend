@@ -139,40 +139,47 @@ export class TessellatePluginRegistry {
         }
 
         // Till tenders, same rule: an id clash refuses the whole plugin.
-        const addedTenders: string[] = [];
         try {
             for (const tender of plugin.get("tender")) {
                 this.tenders.register(name, tender);
-                addedTenders.push(tender.id);
             }
         } catch (err) {
-            for (const id of addedTenders) this.tenders.unregister(id);
+            this.tenders.removePlugin(name);
             for (const id of added) this.processors.unregister(id);
             memberProviders.removePlugin(name);
             authProviders.removePlugin(name);
             throw err;
         }
 
-        this.plugins.set(name, plugin);
+        // Anything that fails from here on takes back every contribution, so
+        // a plugin that did not activate leaves nothing live.
+        try {
+            this.plugins.set(name, plugin);
 
-        //load plugin api routes
-        plugin.get("api").forEach((r) => {
-            logger.debug(`Registering Plugin ${name}'s Endpoint: ${r.route}`);
-            this.apiRegistry.register(
-                name,
-                r,
-                plugin.getPermissions(),
-                pagePaths,
-            );
-        });
+            //load plugin api routes
+            plugin.get("api").forEach((r) => {
+                logger.debug(
+                    `Registering Plugin ${name}'s Endpoint: ${r.route}`,
+                );
+                this.apiRegistry.register(
+                    name,
+                    r,
+                    plugin.getPermissions(),
+                    pagePaths,
+                );
+            });
 
-        //create plugin database tables
-        const databaseMounts = plugin.get("database");
-        if (databaseMounts.length > 0) {
-            logger.debug(`Provisioning Plugin ${name}'s database tables`);
-            await this.databaseRegistry.register(name, databaseMounts);
+            //create plugin database tables
+            const databaseMounts = plugin.get("database");
+            if (databaseMounts.length > 0) {
+                logger.debug(`Provisioning Plugin ${name}'s database tables`);
+                await this.databaseRegistry.register(name, databaseMounts);
+            }
+            this.databaseRegistry.setTableHooks(name, plugin.getTableHooks());
+        } catch (err) {
+            this.unloadPlugin(name, plugin);
+            throw err;
         }
-        this.databaseRegistry.setTableHooks(name, plugin.getTableHooks());
     }
 
     /**
@@ -183,15 +190,13 @@ export class TessellatePluginRegistry {
      * @param name the plugin's name
      * @returns false when no such plugin is loaded
      */
-    public unloadPlugin(name: string): boolean {
-        const plugin = this.plugins.get(name);
+    public unloadPlugin(name: string, partial?: Plugin): boolean {
+        const plugin = partial ?? this.plugins.get(name);
         if (!plugin) return false;
         for (const processor of plugin.get("paymentProcessor")) {
             this.processors.unregister(processor.id);
         }
-        for (const tender of plugin.get("tender")) {
-            this.tenders.unregister(tender.id);
-        }
+        this.tenders.removePlugin(name);
         authProviders.removePlugin(name);
         memberProviders.removePlugin(name);
         this.apiRegistry.unregister(name);

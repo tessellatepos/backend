@@ -120,4 +120,49 @@ describe("plugin tender registration", () => {
         registry.unloadPlugin("acme");
         assert.equal(tenders.get("acme-tab"), undefined);
     });
+
+    it("leaves no plugin or tender behind when provisioning rejects, and a reload works", async () => {
+        const tenders = new PluginTenderRegistry();
+        const registry = new TessellatePluginRegistry(
+            new PaymentProcessorRegistry(),
+            tenders,
+        );
+        const db = (
+            registry as unknown as { databaseRegistry: { register: unknown } }
+        ).databaseRegistry;
+        const original = db.register;
+        db.register = async () => {
+            throw new Error("provisioning failed");
+        };
+        const plugin = pluginWith(["TENDER"]);
+        plugin.register("tender", tender());
+        plugin.get("database").push({} as never);
+        await assert.rejects(
+            () => registry.loadPlugin("acme", plugin),
+            /provisioning failed/,
+        );
+        assert.equal(registry.getPlugins().has("acme"), false);
+        assert.deepEqual(tenders.list(), []);
+
+        db.register = original;
+        const again = pluginWith(["TENDER"]);
+        again.register("tender", tender());
+        await registry.loadPlugin("acme", again);
+        assert.equal(tenders.list().length, 1);
+    });
+
+    it("unloads by the recorded owner when the mount is edited after load", async () => {
+        const tenders = new PluginTenderRegistry();
+        const registry = new TessellatePluginRegistry(
+            new PaymentProcessorRegistry(),
+            tenders,
+        );
+        const plugin = pluginWith(["TENDER"]);
+        const mount = tender();
+        plugin.register("tender", mount);
+        await registry.loadPlugin("acme", plugin);
+        (mount as { id: string }).id = "acme-new";
+        registry.unloadPlugin("acme");
+        assert.deepEqual(tenders.list(), []);
+    });
 });

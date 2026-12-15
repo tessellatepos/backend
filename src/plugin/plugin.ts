@@ -121,7 +121,12 @@ export class Plugin {
                 );
             }
         }
-        (this.mounts[kind] as PluginMounts[K][number][]).push(mount);
+        // Tenders are stored as a copy of what was validated, so editing the
+        // original object afterwards changes nothing that gets loaded.
+        const stored = kind === "tender" ? { ...(mount as Tender) } : mount;
+        (this.mounts[kind] as PluginMounts[K][number][]).push(
+            stored as PluginMounts[K][number],
+        );
     }
 
     // A "member" route is served on the public member surface, so it needs
