@@ -8,7 +8,7 @@ import { completeOrderFromPayment } from "@/services/processors/completeOrder";
 import { pluginContext } from "@/utils/pluginContext";
 import type { TessellatePluginRegistry } from "@/utils/registry/plugin/pluginRegistry";
 import type { RegisteredTender } from "./registry";
-import type { PluginTenderRecord } from "./record";
+import { pluginTendersOf, type PluginTenderRecord } from "./record";
 import { TENDER_TIMEOUT_MS, callWithTimeout } from "./timeout";
 
 const logger = new Logger();
@@ -62,6 +62,59 @@ async function reverseQuietly(
         done.status === "error" ? done.error : undefined,
     );
     return false;
+}
+
+/**
+ * @param tenders an order's stored tenders
+ * @param tenderId the plugin tender's id
+ * @param reference what `authorize` returned
+ * @returns true when the order already records that settlement. For one
+ * order the same reference from the same tender is the same settlement (the
+ * contract in plugin-sdk's `Tender`), so the host must not reverse it.
+ */
+function recordsSettlement(
+    tenders: unknown,
+    tenderId: string,
+    reference: string,
+): boolean {
+    return pluginTendersOf(tenders).some(
+        (t) =>
+            t.pluginTender?.tenderId === tenderId &&
+            t.pluginTender.reference === reference,
+    );
+}
+
+/**
+ * Deals with an `authorize` that approved after the host gave up waiting. If
+ * the order now records that very settlement (a retry returned the same
+ * reference and completed the order) it is kept; otherwise nothing records
+ * it and it is reversed. Decided under the order lock, so a payment that is
+ * still being taken is never misjudged. When the lock cannot be taken the
+ * outcome is unknown and reversing could undo a real payment, so it is
+ * logged for someone to settle by hand.
+ */
+async function settleLateApproval(
+    tender: RegisteredTender,
+    orderId: string,
+    order: Order,
+    reference: string,
+    timeoutMs: number,
+): Promise<void> {
+    const locked = await withRedisLock(`tender-lock:${orderId}`, async () => {
+        const row = await getOrderByAnyId(orderId);
+        if (recordsSettlement(row?.tenders, tender.id, reference)) {
+            logger.info(
+                `Tender "${tender.id}" answered late for order ${orderId} with reference ${reference}, which the order already records; keeping it`,
+            );
+            return;
+        }
+        await reverseQuietly(tender, order, reference, timeoutMs);
+    });
+    if (!locked) {
+        logger.error(
+            `Tender "${tender.id}" answered late for order ${orderId} (reference ${reference}) but the order stayed locked; not reversing, settle it by hand`,
+        );
+    }
 }
 
 /**
@@ -124,12 +177,13 @@ export async function payWithPluginTender(
                 logger.warn(
                     `Tender "${tender.id}" authorize timed out for order ${orderId}`,
                 );
-                // If it answers later with a charge, nothing records it, so
-                // undo it.
+                // If it answers later with a charge, undo it unless a retry
+                // settled the order with that same reference.
                 void attempt.late.then(async (late) => {
                     if ("value" in late && isApproval(late.value)) {
-                        await reverseQuietly(
+                        await settleLateApproval(
                             tender,
+                            orderId,
                             order,
                             late.value.reference,
                             timeoutMs,
@@ -192,6 +246,21 @@ export async function payWithPluginTender(
                 return { ok: true, order: completed.order };
             }
 
+            // Same ownership rule as a late approval: never reverse a
+            // settlement the order records. (Under the lock taken above.)
+            const current = await getOrderByAnyId(orderId);
+            if (
+                recordsSettlement(current?.tenders, tender.id, result.reference)
+            ) {
+                logger.warn(
+                    `Tender "${tender.id}" reference ${result.reference} is already recorded on order ${orderId}; not reversing`,
+                );
+                return refuse(
+                    409,
+                    "order_not_payable",
+                    "Only an open, unpaid order can be paid",
+                );
+            }
             const reversed = await reverseQuietly(
                 tender,
                 order,
