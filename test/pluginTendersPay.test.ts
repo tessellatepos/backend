@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { eq } from "drizzle-orm";
 import type { TenderAuthorizeResult } from "@tessellatepos/plugin-sdk/server";
 import { drizzleDB } from "@/services/db/postgres";
-import { ordersTable } from "@/services/db/schema";
+import { ordersTable, tenderSettlementsTable } from "@/services/db/schema";
 import { getOrderById } from "@/services/db/orders";
 import { payWithPluginTender } from "@/services/tenders/pay";
 import { useTenderHarness } from "@/test/tenderHarness";
@@ -236,10 +236,20 @@ describe("plugin tenders (POST /orders/:id/pay-plugin/:tenderId)", () => {
                 label: "House tab",
                 reference: "same-1",
             };
-            h.behaviour.authorize = during(id, "same-1", {
+            const completeBehindUs = during(id, "same-1", {
                 state: "COMPLETED",
                 tenders: [{ type: "ACCOUNT", pluginTender }],
             });
+            h.behaviour.authorize = async () => {
+                // What the retry's completion writes alongside the order.
+                await drizzleDB.insert(tenderSettlementsTable).values({
+                    orderId: id,
+                    tenderId: "acme-tab",
+                    reference: "same-1",
+                    state: "completed",
+                });
+                return completeBehindUs();
+            };
 
             assert.equal((await h.pay(id)).status, 409);
             assert.deepEqual(h.reversed, []);
@@ -332,6 +342,33 @@ describe("plugin tenders (POST /orders/:id/pay-plugin/:tenderId)", () => {
                 tenders.map((t) => t.pluginTender.reference),
                 ["retry-1"],
             );
+        });
+
+        it("blocks reuse while reverse is unresolved", async () => {
+            const id = await h.createOrder();
+            const first = held();
+            const started = Promise.withResolvers<void>();
+            const finish = Promise.withResolvers<void>();
+            const ended = Promise.withResolvers<void>();
+            h.behaviour.authorize = () => first.pending;
+            h.behaviour.reverse = async (ref) => {
+                started.resolve();
+                await finish.promise;
+                h.reversed.push(ref);
+                ended.resolve();
+            };
+            assert.equal((await attempt(id)).ok, false);
+            first.finish({ ok: true, reference: "shared" });
+            await started.promise;
+            h.behaviour.authorize = async () => ({
+                ok: true,
+                reference: "shared",
+            });
+            const retry = await attempt(id, 2000);
+            finish.resolve();
+            await ended.promise;
+            assert.equal(retry.ok, false);
+            assert.equal((await getOrderById(id))?.state, "OPEN");
         });
 
         it("waits for the order lock before deciding, so a payment in flight is not misjudged", async () => {

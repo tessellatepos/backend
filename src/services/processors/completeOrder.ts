@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import type { Request } from "express";
 import { parseMoney, stripBigints } from "@tessellatepos/sdk";
 import type { Money, Order, Tender, TenderType } from "@tessellatepos/sdk";
 import { events } from "@tessellatepos/plugin-sdk/server";
@@ -10,6 +11,7 @@ import {
     emitPaymentStatusEvent,
 } from "@/services/websocket/events";
 import { pluginContext } from "@/utils/pluginContext";
+import { transition, type SettlementKey } from "@/services/tenders/settlement";
 import type { TessellatePluginRegistry } from "@/utils/registry/plugin/pluginRegistry";
 
 export type CompleteOrderResult =
@@ -20,6 +22,8 @@ export type CompleteOrderResult =
     /** Canceled (e.g. expired) before the money arrived; left as it is. */
     | { outcome: "canceled" }
     | { outcome: "amount_mismatch" }
+    /** The plugin tender settlement was no longer `authorized`. */
+    | { outcome: "settlement_lost" }
     | { outcome: "not_found" };
 
 /**
@@ -41,6 +45,11 @@ export type CompleteOrderResult =
  * Used by in-person plugin tenders; the amount is always the order total.
  * @param payment.deviceId the till that took the payment, kept on the order
  * when the order has none yet
+ * @param payment.settlement a plugin tender settlement that must still be
+ * `authorized`; it moves to `completed` in the same transaction, so a worker
+ * whose settlement was compensated meanwhile cannot complete the order
+ * @param payment.caller the authenticated till caller, for plugin payments;
+ * left out for processor webhooks
  * @param registry the plugin registry to emit on
  * @returns what happened
  */
@@ -51,6 +60,8 @@ export async function completeOrderFromPayment(
         amount?: Money;
         tender?: { type: TenderType; fields?: Record<string, unknown> };
         deviceId?: string | null;
+        settlement?: SettlementKey;
+        caller?: Pick<Request, "principal">;
     },
     registry: TessellatePluginRegistry,
 ): Promise<CompleteOrderResult> {
@@ -81,6 +92,18 @@ export async function completeOrderFromPayment(
                     payment.amount.currency !== total.currency)
             ) {
                 return { outcome: "amount_mismatch" };
+            }
+
+            if (
+                payment.settlement &&
+                !(await transition(
+                    payment.settlement,
+                    "authorized",
+                    "completed",
+                    tx,
+                ))
+            ) {
+                return { outcome: "settlement_lost" };
             }
 
             const tender: Tender = {
@@ -129,12 +152,12 @@ export async function completeOrderFromPayment(
             type: "order_updated",
             payload: { orderId: orderReference, locationId: order.locationId },
         });
-        // No caller: the processor's signed webhook is the trigger.
+        // Without a caller the processor's signed webhook is the trigger.
         registry.emit(
             events.paymentCompleted,
             order,
             payment.tender?.type ?? "CARD",
-            pluginContext(undefined, order),
+            pluginContext(payment.caller, order),
         );
     }
     return result;

@@ -1371,13 +1371,6 @@ orderRouter.post(
                 sendRefusal(res, result);
                 return;
             }
-            emitDatabaseEvent({
-                type: "order_updated",
-                payload: {
-                    orderId,
-                    locationId: result.order.locationId,
-                },
-            });
             res.status(200)
                 .header("Content-Type", "application/json")
                 .send(JSON.stringify(result.order, bigintReplacer));

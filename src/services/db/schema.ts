@@ -583,3 +583,30 @@ export const authSchema = {
     account: authAccountTable,
     verification: authVerificationTable,
 };
+
+/**
+ * One row per plugin tender settlement of an order, keyed by the reference
+ * the plugin returned. Every state change is a conditional UPDATE, so the
+ * database, not a lock lease, decides which worker may complete or reverse.
+ */
+export const tenderSettlementsTable = pgTable(
+    "tessellate-tender-settlements",
+    {
+        orderId: varchar("order_id", { length: 255 }).notNull(),
+        tenderId: varchar("tender_id", { length: 255 }).notNull(),
+        reference: varchar("reference", { length: 255 }).notNull(),
+        // authorized | completed | compensating | reversed | ambiguous
+        state: varchar("state", { length: 20 }).notNull(),
+        createdAt: timestamp("created_at", { withTimezone: true })
+            .defaultNow()
+            .notNull(),
+        updatedAt: timestamp("updated_at", { withTimezone: true })
+            .defaultNow()
+            .notNull(),
+    },
+    (table) => [
+        primaryKey({
+            columns: [table.orderId, table.tenderId, table.reference],
+        }),
+    ],
+);
