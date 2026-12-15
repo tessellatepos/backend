@@ -228,6 +228,21 @@ describe("plugin tenders (POST /orders/:id/pay-plugin/:tenderId)", () => {
             assert.match(res.body.message, /orphan-2/);
         });
 
+        it("names only the start of a very long reference when the reversal fails", async () => {
+            const id = await h.createOrder();
+            const long = "x".repeat(10_000);
+            h.behaviour.authorize = cancelDuring(id, long);
+            h.behaviour.reverse = async () => {
+                throw new Error("ledger down");
+            };
+            const res = await h.pay(id);
+            assert.equal(res.status, 500);
+            assert.equal(res.body.code, "reversal_failed");
+            assert.ok(!res.body.message.includes(long));
+            assert.ok(res.body.message.length < 1000);
+            assert.match(res.body.message, /10000 characters/);
+        });
+
         it("does not reverse a reference that the order already records", async () => {
             // A retry already paid the order with this reference.
             const id = await h.createOrder();
