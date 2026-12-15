@@ -87,6 +87,7 @@ export async function refundPluginTenderOrder(
                         registered.reverse({
                             order,
                             reference: record.reference,
+                            principal: caller.principal ?? null,
                         }),
                     timeoutMs,
                 );
