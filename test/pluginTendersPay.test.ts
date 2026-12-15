@@ -59,6 +59,42 @@ describe("plugin tenders (POST /orders/:id/pay-plugin/:tenderId)", () => {
         assert.deepEqual(h.completedEvents, ["ACCOUNT"]);
     });
 
+    it("gives the plugin the till's device id from the request as its session", async () => {
+        const id = await h.createOrder();
+
+        const res = await h.pay(id, {
+            input: { pin: "1234" },
+            deviceId: "till-7",
+        });
+
+        assert.equal(res.status, 200, JSON.stringify(res.body));
+        assert.equal(h.authorizeCalls.length, 1);
+        assert.equal(h.authorizeCalls[0].ctx.session.deviceId, "till-7");
+    });
+
+    it("gives authorize the plugin's context: its own database, the paying principal and a defined session", async () => {
+        const id = await h.createOrder();
+        h.behaviour.authorize = async (req) => {
+            await req.ctx.db
+                .table("ledger")
+                .insert({ memo: req.order.referenceId });
+            const rows = await req.ctx.db.table("ledger").find();
+            return { ok: true, reference: `rows-${rows.length}` };
+        };
+
+        const res = await h.pay(id);
+
+        assert.equal(res.status, 200);
+        const [call] = h.authorizeCalls;
+        assert.equal(call.ctx.principal?.id, "test-cashier");
+        assert.equal(call.ctx.principal, call.principal);
+        assert.equal(call.ctx.session.deviceId, "host");
+        assert.equal(call.ctx.session.locationId, call.order.locationId ?? "");
+        const rows = await call.ctx.db.table("ledger").find();
+        assert.ok(rows.some((r) => r.memo === id));
+        assert.equal((await getOrderById(id))?.state, "COMPLETED");
+    });
+
     it("leaves the order open and returns the plugin's reason on a decline", async () => {
         h.behaviour.authorize = async () => ({
             ok: false,
@@ -160,6 +196,23 @@ describe("plugin tenders (POST /orders/:id/pay-plugin/:tenderId)", () => {
             assert.deepEqual(h.reversed, ["orphan-1"]);
             assert.equal((await getOrderById(id))?.state, "CANCELED");
             assert.deepEqual(h.completedEvents, []);
+        });
+
+        it("reverses with a null principal and the host session, since no caller is behind it", async () => {
+            const id = await h.createOrder();
+            h.behaviour.authorize = cancelDuring(id, "orphan-2");
+
+            await h.pay(id);
+
+            const [call] = h.reverseCalls;
+            assert.equal(call.ctx.principal, null);
+            assert.equal(call.ctx.session.deviceId, "host");
+            assert.equal(
+                call.ctx.session.locationId,
+                call.order.locationId ?? "",
+            );
+            // It is still the plugin's own repository.
+            assert.ok(Array.isArray(await call.ctx.db.table("ledger").find()));
         });
 
         it("says so when that reversal fails too, naming the reference", async () => {

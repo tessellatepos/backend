@@ -9,9 +9,13 @@ import {
     events,
     hooks,
     type TenderAuthorizeRequest,
+    type TenderReverseRequest,
     type TenderAuthorizeResult,
 } from "@tessellatepos/plugin-sdk/server";
-import type { PluginManifest } from "@tessellatepos/plugin-sdk";
+import {
+    PluginColumnType,
+    type PluginManifest,
+} from "@tessellatepos/plugin-sdk";
 import { ordersv1Endpoint } from "@/endpoints/v1/orders";
 import { paymentsv1Endpoint } from "@/endpoints/v1/payments";
 import { drizzleDB } from "@/services/db/postgres";
@@ -49,6 +53,7 @@ export interface TenderHarness {
     registry: TessellatePluginRegistry;
     tenders: PluginTenderRegistry;
     authorizeCalls: TenderAuthorizeRequest[];
+    reverseCalls: TenderReverseRequest[];
     reversed: string[];
     completedEvents: string[];
     gateMethods: string[];
@@ -119,11 +124,28 @@ export function useTenderHarness(): TenderHarness {
                     h.authorizeCalls.push(req);
                     return h.behaviour.authorize(req);
                 },
-                reverse: async ({ reference }) => {
-                    await h.behaviour.reverse(reference);
+                reverse: async (req) => {
+                    h.reverseCalls.push(req);
+                    await h.behaviour.reverse(req.reference);
                 },
             }),
         );
+        plugin.register("database", {
+            tables: [
+                {
+                    name: "ledger",
+                    columns: [
+                        {
+                            name: "id",
+                            type: PluginColumnType.INTEGER,
+                            primaryKey: true,
+                            autoIncrement: true,
+                        },
+                        { name: "memo", type: PluginColumnType.TEXT },
+                    ],
+                },
+            ],
+        });
         plugin.hook(hooks.beforePayment, (input) => {
             h.gateMethods.push(input.method);
             return h.block
@@ -153,6 +175,7 @@ export function useTenderHarness(): TenderHarness {
     beforeEach(async () => {
         await truncate("tessellate-orders");
         h.authorizeCalls = [];
+        h.reverseCalls = [];
         h.reversed = [];
         h.completedEvents = [];
         h.gateMethods = [];

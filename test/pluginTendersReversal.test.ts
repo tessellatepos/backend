@@ -95,6 +95,10 @@ describe("plugin tenders: reversal, reports and provider support", () => {
             assert.equal(res.status, 200, JSON.stringify(res.body));
             assert.equal(res.body.state, "CANCELED");
             assert.deepEqual(h.reversed, ["tab-42"]);
+            // The plugin sees the staff member who cancelled, not a null caller.
+            const [call] = h.reverseCalls;
+            assert.equal(call.ctx.principal?.id, "test-cashier");
+            assert.equal(call.ctx.session.deviceId, "host");
             const row = await getOrderById(id);
             assert.equal(row?.state, "CANCELED");
             const tender = (
