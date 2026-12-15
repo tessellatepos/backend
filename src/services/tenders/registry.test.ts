@@ -1,12 +1,15 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { PluginManifest } from "@tessellatepos/plugin-sdk";
-import { defineTender } from "@tessellatepos/plugin-sdk/server";
+import {
+    defineTender,
+    type PluginServerContext,
+} from "@tessellatepos/plugin-sdk/server";
 import { grantedPermissions } from "@/plugin/lifecycle/manifest";
 import { Plugin } from "@/plugin/plugin";
 import { PaymentProcessorRegistry } from "@/services/processors/registry";
 import { TessellatePluginRegistry } from "@/utils/registry/plugin/pluginRegistry";
-import { PluginTenderRegistry } from "./registry";
+import { HOST_DEVICE_ID, PluginTenderRegistry } from "./registry";
 
 const manifest = (permissions: string[]) =>
     ({
@@ -177,5 +180,67 @@ describe("plugin tender registration", () => {
         (mount as { id: string }).id = "acme-new";
         registry.unloadPlugin("acme");
         assert.deepEqual(tenders.list(), []);
+    });
+
+    it("gives authorize and reverse the owning plugin's context, with a defined session on every path", async () => {
+        const seen: { op: string; ctx: PluginServerContext }[] = [];
+        const tenders = new PluginTenderRegistry();
+        const registry = new TessellatePluginRegistry(
+            new PaymentProcessorRegistry(),
+            tenders,
+        );
+        const plugin = pluginWith(["TENDER"]);
+        plugin.register(
+            "tender",
+            defineTender({
+                ...tender(),
+                authorize: (req) => {
+                    seen.push({ op: "authorize", ctx: req.ctx });
+                    return { ok: true, reference: "r" };
+                },
+                reverse: (req) => {
+                    seen.push({ op: "reverse", ctx: req.ctx });
+                },
+            }),
+        );
+        await registry.loadPlugin("acme", plugin);
+
+        const order = { id: "o1", locationId: "loc-9" } as never;
+        const cashier = { kind: "user", id: "cashier-1" } as never;
+        const t = tenders.get("acme-tab")!;
+        await t.authorize({
+            order,
+            principal: cashier,
+            input: {},
+            deviceId: "till-3",
+        });
+        await t.reverse({ order, reference: "r", principal: cashier });
+        await t.reverse({ order, reference: "r" });
+
+        assert.deepEqual(
+            seen.map((s) => [s.op, s.ctx.principal, s.ctx.session]),
+            [
+                [
+                    "authorize",
+                    cashier,
+                    { deviceId: "till-3", locationId: "loc-9" },
+                ],
+                [
+                    "reverse",
+                    cashier,
+                    { deviceId: HOST_DEVICE_ID, locationId: "loc-9" },
+                ],
+                [
+                    "reverse",
+                    null,
+                    { deviceId: HOST_DEVICE_ID, locationId: "loc-9" },
+                ],
+            ],
+        );
+        // It is the owning plugin's repository, not another plugin's.
+        assert.throws(
+            () => seen[0].ctx.db.table("ledger"),
+            /Plugin "acme" has no registered table named "ledger"/,
+        );
     });
 });

@@ -2,6 +2,7 @@ import { Plugin } from "@/plugin/plugin";
 import { publishGatewayEvent } from "@/gateway/webhooks/dispatch";
 import {
     assertPluginApiRouteDoesNotCollide,
+    buildPluginServerContext,
     TessellatePluginApiRegistry,
 } from "@/utils/registry/api/pluginApiRegistry";
 import { PluginUIMountPoint } from "@tessellatepos/plugin-sdk";
@@ -141,7 +142,15 @@ export class TessellatePluginRegistry {
         // Till tenders, same rule: an id clash refuses the whole plugin.
         try {
             for (const tender of plugin.get("tender")) {
-                this.tenders.register(name, tender);
+                this.tenders.register(name, tender, (principal, session) =>
+                    buildPluginServerContext(
+                        name,
+                        this.databaseRegistry,
+                        principal,
+                        plugin.getPermissions(),
+                        session,
+                    ),
+                );
             }
         } catch (err) {
             this.tenders.removePlugin(name);
