@@ -40,6 +40,19 @@ describe("plugin tender registration", () => {
         assert.equal(plugin.get("tender").length, 0);
     });
 
+    it("refuses a tender id longer than 100 characters, and accepts exactly 100", () => {
+        const plugin = pluginWith(["TENDER"]);
+        const fits = `acme-${"a".repeat(95)}`;
+        const tooLong = `acme-${"a".repeat(96)}`;
+        assert.throws(
+            () => plugin.register("tender", tender(tooLong)),
+            /101 characters; the longest allowed is 100/,
+        );
+        assert.equal(plugin.get("tender").length, 0);
+        plugin.register("tender", tender(fits));
+        assert.equal(plugin.get("tender").length, 1);
+    });
+
     it("accepts a tender with the permission and lists it for the till", async () => {
         const tenders = new PluginTenderRegistry();
         const registry = new TessellatePluginRegistry(

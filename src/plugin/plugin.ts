@@ -24,6 +24,9 @@ import {
 import { validatePaymentProcessor } from "@/services/processors/plugin";
 import { validateTender } from "@tessellatepos/plugin-sdk/server";
 
+/** The longest tender id a plugin may register. */
+export const MAX_TENDER_ID_LENGTH = 100;
+
 interface PluginMounts {
     ui: PluginUIMountDefinition[];
     api: PluginApiMountDefinition[];
@@ -110,6 +113,13 @@ export class Plugin {
         if (kind === "tender") {
             const tender = mount as Tender;
             validateTender(this.manifest, tender);
+            // The id is stored in the settlement table and shown on reports,
+            // so it is bounded here, not left to the database to refuse.
+            if (tender.id.length > MAX_TENDER_ID_LENGTH) {
+                throw new Error(
+                    `Plugin "${this.manifest.name}": tender id "${tender.id.slice(0, 40)}..." is ${tender.id.length} characters; the longest allowed is ${MAX_TENDER_ID_LENGTH}`,
+                );
+            }
             if (
                 typeof tender.label !== "string" ||
                 tender.label.trim() === "" ||
