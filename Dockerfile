@@ -12,9 +12,10 @@ RUN pnpm install --frozen-lockfile --ignore-scripts '--config.minimumReleaseAgeE
 ARG TESSELLATE_NIGHTLY=
 RUN --mount=type=secret,id=npm_token \
     if [ -n "$TESSELLATE_NIGHTLY" ]; then \
-        printf '@tessellatepos:registry=https://npm.pkg.github.com\n//npm.pkg.github.com/:_authToken=%s\n' "$(cat /run/secrets/npm_token)" > .npmrc && \
+        echo '@tessellatepos:registry=https://npm.pkg.github.com' > .npmrc && \
+        printf '//npm.pkg.github.com/:_authToken=%s\n' "$(cat /run/secrets/npm_token)" > "$HOME/.npmrc" && \
         pnpm add -E $TESSELLATE_NIGHTLY --ignore-scripts '--config.minimumReleaseAgeExclude=@tessellatepos/*' && \
-        rm .npmrc; \
+        rm .npmrc "$HOME/.npmrc"; \
     fi
 
 COPY tsconfig.json ./
