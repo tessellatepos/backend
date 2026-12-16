@@ -368,3 +368,29 @@ test("the registry token reaches installs, never the build command", () => {
     assert.equal(run.status, 0, run.stderr);
     assert.match(run.stdout, /token=unset/);
 });
+
+test("the registry token never reaches git, including ls-remote and merge-base", () => {
+    const shims = mkdtempSync(join(tmpdir(), "shims-"));
+    const log = join(shims, "log");
+    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    writeFileSync(
+        join(shims, "git"),
+        `#!/bin/sh\nfor a in "$@"; do case "$a" in ls-remote|merge-base|clone|checkout|cat-file) echo "$a token=\${NODE_AUTH_TOKEN-unset}" >> "${log}";; esac; done\nexec "${realGit}" "$@"\n`,
+        { mode: 0o755 },
+    );
+    const run = deps(
+        consumer({ "plugin-sdk": "feat/merged" }),
+        sibling.base,
+        ["apply"],
+        { NODE_AUTH_TOKEN: "secret", PATH: `${shims}:${process.env.PATH}` },
+    );
+    assert.equal(run.status, 0, run.stderr);
+    const lines = readFileSync(log, "utf8").trim().split("\n");
+    for (const call of ["ls-remote", "clone", "checkout", "merge-base"]) {
+        assert.ok(lines.includes(`${call} token=unset`), `${call}: ${lines}`);
+    }
+    assert.ok(
+        lines.every((line) => line.endsWith("token=unset")),
+        `${lines}`,
+    );
+});

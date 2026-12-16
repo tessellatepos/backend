@@ -131,9 +131,7 @@ function lsRemote(name) {
     const listed = spawnSync(
         "git",
         ["ls-remote", "--heads", `${BASE}/${name}.git`],
-        {
-            encoding: "utf8",
-        },
+        { encoding: "utf8", env: childEnv(false) },
     );
     if (listed.status !== 0) throw new Error(`Cannot list ${name} branches`);
     return listed.stdout;
@@ -151,14 +149,11 @@ export function buildFromSource(name, ref, { fromFile = false } = {}) {
     run("git", ["-C", dir, "checkout", "--quiet", "--detach", sha]);
     console.log(`${name}@${ref} is ${sha}`);
     if (fromFile && ref !== "main") {
-        const merged = spawnSync("git", [
-            "-C",
-            dir,
-            "merge-base",
-            "--is-ancestor",
-            "HEAD",
-            "origin/main",
-        ]);
+        const merged = spawnSync(
+            "git",
+            ["-C", dir, "merge-base", "--is-ancestor", "HEAD", "origin/main"],
+            { env: childEnv(false) },
+        );
         if (merged.status === 0) {
             console.log(
                 `::warning::${name}@${ref} is already in ${name} main. Delete ${DEPS_FILE}.`,
