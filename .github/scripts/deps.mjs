@@ -1,16 +1,20 @@
 // Build @tessellatepos/sdk or plugin-sdk from source when the published
 // package lacks what a PR needs.
 //
-//   deps.mjs prepare            pack the tarballs into .ci-deps/ (Docker context)
-//   deps.mjs apply              prepare, then override and install them here
+//   deps.mjs apply              build the packages named in the deps file, pack them
+//                               into .ci-deps/ and install them through an override
 //   deps.mjs guard -- <cmd>     run cmd; on a missing-export error, build main and rerun
-//   deps.mjs refs               write sdk=<ref> and plugin_sdk=<ref> to GITHUB_OUTPUT
+//   deps.mjs refs               write sdk=<sha> and plugin_sdk=<sha> to GITHUB_OUTPUT
 //                               (main unless the deps file says otherwise), for workflows
 //                               that check the repos out themselves
 //
 // .github/ci-deps.json, e.g. { "plugin-sdk": "feat/plugin-sdk-gaps" }, names a
-// branch or commit to build instead of the published package. It is temporary:
-// delete it once that change is published. Only pull requests may use it.
+// branch or a full commit hash to build instead of the published package. It is
+// temporary: delete it once that change is published. Only pull requests may
+// use it. Refs are resolved once to an exact SHA and checked out detached.
+//
+// NODE_AUTH_TOKEN reaches registry installs only, never builds, packs or the
+// command passed to guard.
 import { spawn, spawnSync } from "node:child_process";
 import {
     appendFileSync,
@@ -29,6 +33,31 @@ export const PACKAGES = ["sdk", "plugin-sdk"];
 export const DEPS_FILE = ".github/ci-deps.json";
 export const OUT_DIR = ".ci-deps";
 const BASE = process.env.CI_DEPS_BASE || "https://github.com/tessellatepos";
+
+const SHA = /^[0-9a-f]{40}$/;
+
+export function assertPackages(names) {
+    for (const name of names) {
+        if (!PACKAGES.includes(name)) {
+            throw new Error(`Unknown package "${name}"`);
+        }
+    }
+}
+
+// Turn a deps-file ref into a commit hash. `lsRemote` is the output of
+// `git ls-remote --heads`. A branch must exist on the remote; a hash is
+// accepted here and must then exist in the clone. Anything else (a file
+// name, a tag, a short hash) is an error.
+export function resolveRef(ref, lsRemote) {
+    if (SHA.test(ref)) return { sha: ref, verify: true };
+    for (const line of lsRemote.split("\n")) {
+        const [sha, name] = line.split("\t");
+        if (name === `refs/heads/${ref}` && SHA.test(sha)) {
+            return { sha, verify: false };
+        }
+    }
+    throw new Error(`"${ref}" is not a branch or a full commit hash`);
+}
 
 export function parseDeps(text, event) {
     if (text == null) return {};
@@ -81,24 +110,46 @@ export function overridesYaml(tarballs) {
     return lines.length ? `overrides:\n${lines.join("\n")}\n` : "";
 }
 
-function run(cmd, args, cwd) {
+function childEnv(registry) {
+    const env = { ...process.env, HUSKY: "0" };
+    if (!registry) delete env.NODE_AUTH_TOKEN;
+    return env;
+}
+
+function run(cmd, args, cwd, { registry = false } = {}) {
     const result = spawnSync(cmd, args, {
         cwd,
         stdio: "inherit",
-        env: { ...process.env, HUSKY: "0" },
+        env: childEnv(registry),
     });
     if (result.status !== 0) {
         throw new Error(`${cmd} ${args.join(" ")} failed in ${cwd ?? "."}`);
     }
 }
 
-// Clone a sibling repo, build it and pack it into OUT_DIR. Returns the
-// tarball path relative to the working directory.
+function lsRemote(name) {
+    const listed = spawnSync(
+        "git",
+        ["ls-remote", "--heads", `${BASE}/${name}.git`],
+        {
+            encoding: "utf8",
+        },
+    );
+    if (listed.status !== 0) throw new Error(`Cannot list ${name} branches`);
+    return listed.stdout;
+}
+
+// Clone a sibling repo at an exact commit, build it and pack it into OUT_DIR.
+// Returns the tarball path relative to the working directory.
 export function buildFromSource(name, ref, { fromFile = false } = {}) {
+    assertPackages([name]);
+    const { sha, verify } = resolveRef(ref, lsRemote(name));
     const root = mkdtempSync(join(process.env.RUNNER_TEMP || tmpdir(), "dep-"));
     const dir = join(root, name);
     run("git", ["clone", "--quiet", `${BASE}/${name}.git`, dir]);
-    run("git", ["-C", dir, "checkout", "--quiet", ref]);
+    if (verify) run("git", ["-C", dir, "cat-file", "-e", `${sha}^{commit}`]);
+    run("git", ["-C", dir, "checkout", "--quiet", "--detach", sha]);
+    console.log(`${name}@${ref} is ${sha}`);
     if (fromFile && ref !== "main") {
         const merged = spawnSync("git", [
             "-C",
@@ -114,7 +165,7 @@ export function buildFromSource(name, ref, { fromFile = false } = {}) {
             );
         }
     }
-    run("pnpm", ["install", "--frozen-lockfile"], dir);
+    run("pnpm", ["install", "--frozen-lockfile"], dir, { registry: true });
     run("pnpm", ["build"], dir);
     mkdirSync(OUT_DIR, { recursive: true });
     run("pnpm", ["pack", "--pack-destination", resolve(OUT_DIR)], dir);
@@ -140,10 +191,11 @@ function readDeps() {
     return parseDeps(text, process.env.GITHUB_EVENT_NAME);
 }
 
-// Sources to build: the deps file, plus the names in FALLBACK built from main.
-function prepare(extra = (process.env.FALLBACK || "").split(",")) {
+// Sources to build: the deps file, plus the names in `extra` built from main.
+export function prepare(extra = []) {
+    assertPackages(extra);
     const wanted = {};
-    for (const name of extra.filter(Boolean)) wanted[name] = "main";
+    for (const name of extra) wanted[name] = "main";
     const fromFile = readDeps();
     Object.assign(wanted, fromFile);
     const tarballs = {};
@@ -160,7 +212,7 @@ function prepare(extra = (process.env.FALLBACK || "").split(",")) {
     return yaml;
 }
 
-function apply(extra) {
+export function apply(extra) {
     const yaml = prepare(extra);
     if (!yaml) return;
     const file = "pnpm-workspace.yaml";
@@ -173,17 +225,25 @@ function apply(extra) {
         file,
         current + (current.endsWith("\n") || !current ? "" : "\n") + yaml,
     );
-    run("pnpm", [
-        "install",
-        "--no-frozen-lockfile",
-        "--ignore-scripts",
-        "--config.minimumReleaseAgeExclude=@tessellatepos/*",
-    ]);
+    run(
+        "pnpm",
+        [
+            "install",
+            "--no-frozen-lockfile",
+            "--ignore-scripts",
+            "--config.minimumReleaseAgeExclude=@tessellatepos/*",
+        ],
+        undefined,
+        { registry: true },
+    );
 }
 
 function capture(cmd, args) {
     return new Promise((done) => {
-        const child = spawn(cmd, args, { stdio: ["inherit", "pipe", "pipe"] });
+        const child = spawn(cmd, args, {
+            stdio: ["inherit", "pipe", "pipe"],
+            env: childEnv(false),
+        });
         let log = "";
         for (const [stream, out] of [
             [child.stdout, process.stdout],
@@ -214,27 +274,25 @@ async function guard(command) {
         `Retrying against ${names.join(", ")} main built from source. Publish a newer package or add ${DEPS_FILE} to silence this.`,
     ]);
     apply(names);
-    if (process.env.GITHUB_OUTPUT) {
-        appendFileSync(process.env.GITHUB_OUTPUT, `fallback=${names}\n`);
-    }
     return (await capture(command[0], command.slice(1))).code;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     const [command, ...rest] = process.argv.slice(2);
-    if (command === "prepare") prepare();
-    else if (command === "apply") apply();
+    if (command === "apply") apply();
     else if (command === "refs") {
-        const out = Object.entries(refsFor(readDeps()))
+        const deps = readDeps();
+        for (const name of Object.keys(deps)) {
+            deps[name] = resolveRef(deps[name], lsRemote(name)).sha;
+        }
+        const out = Object.entries(refsFor(deps))
             .map(([name, ref]) => `${name}=${ref}\n`)
             .join("");
         appendFileSync(process.env.GITHUB_OUTPUT || "/dev/stdout", out);
     } else if (command === "guard" && rest[0] === "--" && rest.length > 1) {
         process.exitCode = await guard(rest.slice(1));
     } else {
-        console.error(
-            "usage: deps.mjs prepare | apply | refs | guard -- <command>",
-        );
+        console.error("usage: deps.mjs apply | refs | guard -- <command>");
         process.exitCode = 2;
     }
 }

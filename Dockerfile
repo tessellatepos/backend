@@ -5,7 +5,21 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml* ./
 # The just-published sdk packages are younger than pnpm's release-age policy; drop these once they are a day old.
 ENV pnpm_config_verify_deps_before_run=false
-RUN pnpm install --frozen-lockfile --ignore-scripts '--config.minimumReleaseAgeExclude=@tessellatepos/*'
+# Validation builds in CI (CI_RESOLVED=1) install the graph that the check job
+# resolved, from a store staged beside it, with no network. They carry
+# .ci-deps/ (tarballs and store) and the resolved lockfile. The release-age and
+# trust policies need registry metadata, so they are off here: check and the
+# online store fetch already enforced them. Any other build
+# ignores that directory.
+ARG CI_RESOLVED=
+COPY .ci-dep[s]/ ./.ci-deps/
+RUN --network=none if [ -n "$CI_RESOLVED" ]; then \
+        pnpm_config_minimum_release_age=0 pnpm_config_trust_policy=off \
+            pnpm install --frozen-lockfile --offline --ignore-scripts --store-dir .ci-deps/store; \
+    fi
+RUN if [ -z "$CI_RESOLVED" ]; then \
+        pnpm install --frozen-lockfile --ignore-scripts '--config.minimumReleaseAgeExclude=@tessellatepos/*'; \
+    fi
 # Nightly images (PRs, main) swap in exact nightly @tessellatepos builds from
 # GitHub Packages; release images keep package.json's pins. The token is a
 # build secret and the .npmrc is removed in the same layer.
@@ -17,18 +31,17 @@ RUN --mount=type=secret,id=npm_token \
         pnpm add -E $TESSELLATE_NIGHTLY --ignore-scripts '--config.minimumReleaseAgeExclude=@tessellatepos/*' && \
         rm .npmrc "$HOME/.npmrc"; \
     fi
-# PRs that build sdk or plugin-sdk from source (.github/scripts/deps.mjs) put the
-# packed tarballs in .ci-deps/ before the build; the glob keeps this optional.
-COPY .ci-dep[s]/ ./.ci-deps/
-RUN if [ -f .ci-deps/overrides.yaml ]; then \
-        cat .ci-deps/overrides.yaml >> pnpm-workspace.yaml && \
-        pnpm install --no-frozen-lockfile --ignore-scripts '--config.minimumReleaseAgeExclude=@tessellatepos/*'; \
-    fi
 
 COPY tsconfig.json ./
 COPY src ./src
-RUN pnpm run build
-RUN pnpm prune --prod --ignore-scripts '--config.minimumReleaseAgeExclude=@tessellatepos/*'
+RUN --network=none pnpm run build
+# A validation build keeps using its staged store, or pnpm asks to purge node_modules.
+RUN --network=none \
+    if [ -n "$CI_RESOLVED" ]; then \
+        export pnpm_config_store_dir=/app/.ci-deps/store pnpm_config_offline=true \
+            pnpm_config_minimum_release_age=0 pnpm_config_trust_policy=off; \
+    fi; \
+    pnpm prune --prod --ignore-scripts '--config.minimumReleaseAgeExclude=@tessellatepos/*'
 
 FROM node:26-alpine AS production
 ENV NODE_ENV=production
