@@ -17,6 +17,13 @@ RUN --mount=type=secret,id=npm_token \
         pnpm add -E $TESSELLATE_NIGHTLY --ignore-scripts '--config.minimumReleaseAgeExclude=@tessellatepos/*' && \
         rm .npmrc "$HOME/.npmrc"; \
     fi
+# PRs that build sdk or plugin-sdk from source (.github/scripts/deps.mjs) put the
+# packed tarballs in .ci-deps/ before the build; the glob keeps this optional.
+COPY .ci-dep[s]/ ./.ci-deps/
+RUN if [ -f .ci-deps/overrides.yaml ]; then \
+        cat .ci-deps/overrides.yaml >> pnpm-workspace.yaml && \
+        pnpm install --no-frozen-lockfile --ignore-scripts '--config.minimumReleaseAgeExclude=@tessellatepos/*'; \
+    fi
 
 COPY tsconfig.json ./
 COPY src ./src

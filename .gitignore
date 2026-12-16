@@ -43,3 +43,6 @@ yarn-error.log*
 
 # plugin client bundles are build output (see plugin/)
 plugins/*/dist/
+
+# CI source builds of sibling packages (.github/scripts/deps.mjs)
+/.ci-deps

@@ -9,6 +9,7 @@ jobs:
     check:
         outputs:
             packages: ${{ steps.nightly.outputs.packages }}
+            fallback: ${{ steps.build.outputs.fallback }}
         runs-on: ubuntu-latest
         permissions:
             contents: read
@@ -73,7 +74,16 @@ jobs:
                   read -ra packages <<< "$PACKAGES"
                   pnpm add -E "${packages[@]}" --ignore-scripts '--config.minimumReleaseAgeExclude=@tessellatepos/*'
                   pnpm ls @tessellatepos/sdk @tessellatepos/plugin-sdk
-            - run: pnpm run build
+            # A PR may build sdk or plugin-sdk from source: see .github/scripts/deps.mjs.
+            - name: Build packages named in ci-deps.json
+              env:
+                  NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              run: node .github/scripts/deps.mjs apply
+            - name: Build
+              id: build
+              env:
+                  NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              run: node .github/scripts/deps.mjs guard -- pnpm run build
             - run: pnpm test
 
     validate-image:
@@ -87,6 +97,16 @@ jobs:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
               with:
                   persist-credentials: false
+            - uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2
+              with:
+                  version: 11.24.0
+                  runtime: node@26
+                  install: false
+            # Tarballs for the Dockerfile's .ci-deps/ step; the build itself needs no network for them.
+            - name: Pack packages built from source
+              env:
+                  FALLBACK: ${{ needs.check.outputs.fallback }}
+              run: node .github/scripts/deps.mjs prepare
             - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
             - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
               with:
