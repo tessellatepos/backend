@@ -40,7 +40,7 @@ RUN --network=none pnpm run build
 RUN --network=none \
     if [ -n "$CI_RESOLVED" ]; then \
         export pnpm_config_store_dir=/app/.ci-deps/store pnpm_config_offline=true \
-            pnpm_config_minimum_release_age=0 pnpm_config_trust_policy=off; \
+            XDG_CACHE_HOME=/app/.ci-deps/cache; \
     fi; \
     pnpm prune --prod --ignore-scripts '--config.minimumReleaseAgeExclude=@tessellatepos/*'
 
