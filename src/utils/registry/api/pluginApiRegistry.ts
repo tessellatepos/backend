@@ -80,6 +80,10 @@ export function buildPluginServerContext(
     databaseRegistry: TessellatePluginDatabaseRegistry,
     principal: Principal | null,
     permissions: PluginPermissionProvider,
+    session: { deviceId: string; locationId: string } = {
+        deviceId: "",
+        locationId: "",
+    },
 ): PluginServerContext {
     // Customer data is PII: a plugin without the CUSTOMER permission gets a
     // rejected promise, never an empty result it might mistake for "none".
@@ -103,10 +107,7 @@ export function buildPluginServerContext(
 
     return {
         db: databaseRegistry.getRepository(pluginName),
-        session: {
-            deviceId: "",
-            locationId: "",
-        },
+        session,
         principal,
         getOrder: async (orderId: string) => {
             try {

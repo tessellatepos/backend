@@ -18,6 +18,7 @@ const noPermissions: PluginPermissionProvider = {
     auth: false,
     memberAuth: false,
     payment: false,
+    tender: false,
 };
 
 function route(path: string): PluginApiMountDefinition {

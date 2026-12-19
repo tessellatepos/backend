@@ -138,5 +138,6 @@ export function grantedPermissions(
         customer: requested.has(PluginPermission.CUSTOMER),
         payment: requested.has(PluginPermission.PAYMENT),
         memberAuth: requested.has(PluginPermission.MEMBER_AUTH),
+        tender: requested.has(PluginPermission.TENDER),
     };
 }

@@ -2,6 +2,7 @@ import { Plugin } from "@/plugin/plugin";
 import { publishGatewayEvent } from "@/gateway/webhooks/dispatch";
 import {
     assertPluginApiRouteDoesNotCollide,
+    buildPluginServerContext,
     TessellatePluginApiRegistry,
 } from "@/utils/registry/api/pluginApiRegistry";
 import { PluginUIMountPoint } from "@tessellatepos/plugin-sdk";
@@ -20,6 +21,10 @@ import {
     processorRegistry,
     type PaymentProcessorRegistry,
 } from "@/services/processors/registry";
+import {
+    tenderRegistry,
+    type PluginTenderRegistry,
+} from "@/services/tenders/registry";
 import { wrapPluginProcessor } from "@/services/processors/plugin";
 import {
     assertGatewayScopes,
@@ -54,9 +59,14 @@ export class TessellatePluginRegistry {
     public databaseRegistry: TessellatePluginDatabaseRegistry;
 
     private readonly processors: PaymentProcessorRegistry;
+    private readonly tenders: PluginTenderRegistry;
 
-    constructor(processors: PaymentProcessorRegistry = processorRegistry) {
+    constructor(
+        processors: PaymentProcessorRegistry = processorRegistry,
+        tenders: PluginTenderRegistry = tenderRegistry,
+    ) {
         this.processors = processors;
+        this.tenders = tenders;
         this.plugins = new Map();
         this.databaseRegistry = new TessellatePluginDatabaseRegistry();
         this.apiRegistry = new TessellatePluginApiRegistry(
@@ -129,42 +139,73 @@ export class TessellatePluginRegistry {
             throw err;
         }
 
-        this.plugins.set(name, plugin);
-
-        //load plugin api routes
-        plugin.get("api").forEach((r) => {
-            logger.debug(`Registering Plugin ${name}'s Endpoint: ${r.route}`);
-            this.apiRegistry.register(
-                name,
-                r,
-                plugin.getPermissions(),
-                pagePaths,
-            );
-        });
-
-        //create plugin database tables
-        const databaseMounts = plugin.get("database");
-        if (databaseMounts.length > 0) {
-            logger.debug(`Provisioning Plugin ${name}'s database tables`);
-            await this.databaseRegistry.register(name, databaseMounts);
+        // Till tenders, same rule: an id clash refuses the whole plugin.
+        try {
+            for (const tender of plugin.get("tender")) {
+                this.tenders.register(name, tender, (principal, session) =>
+                    buildPluginServerContext(
+                        name,
+                        this.databaseRegistry,
+                        principal,
+                        plugin.getPermissions(),
+                        session,
+                    ),
+                );
+            }
+        } catch (err) {
+            this.tenders.removePlugin(name);
+            for (const id of added) this.processors.unregister(id);
+            memberProviders.removePlugin(name);
+            authProviders.removePlugin(name);
+            throw err;
         }
-        this.databaseRegistry.setTableHooks(name, plugin.getTableHooks());
+
+        // Anything that fails from here on takes back every contribution, so
+        // a plugin that did not activate leaves nothing live.
+        try {
+            this.plugins.set(name, plugin);
+
+            //load plugin api routes
+            plugin.get("api").forEach((r) => {
+                logger.debug(
+                    `Registering Plugin ${name}'s Endpoint: ${r.route}`,
+                );
+                this.apiRegistry.register(
+                    name,
+                    r,
+                    plugin.getPermissions(),
+                    pagePaths,
+                );
+            });
+
+            //create plugin database tables
+            const databaseMounts = plugin.get("database");
+            if (databaseMounts.length > 0) {
+                logger.debug(`Provisioning Plugin ${name}'s database tables`);
+                await this.databaseRegistry.register(name, databaseMounts);
+            }
+            this.databaseRegistry.setTableHooks(name, plugin.getTableHooks());
+        } catch (err) {
+            this.unloadPlugin(name, plugin);
+            throw err;
+        }
     }
 
     /**
-     * Removes a plugin's contributions: processors, sign-in methods, API
+     * Removes a plugin's contributions: processors, tenders, sign-in methods, API
      * routes, tables handles, hooks and events. Gateway routes are built at
      * startup and keep serving until the next restart, but their handlers
      * are gone, so they answer 404.
      * @param name the plugin's name
      * @returns false when no such plugin is loaded
      */
-    public unloadPlugin(name: string): boolean {
-        const plugin = this.plugins.get(name);
+    public unloadPlugin(name: string, partial?: Plugin): boolean {
+        const plugin = partial ?? this.plugins.get(name);
         if (!plugin) return false;
         for (const processor of plugin.get("paymentProcessor")) {
             this.processors.unregister(processor.id);
         }
+        this.tenders.removePlugin(name);
         authProviders.removePlugin(name);
         memberProviders.removePlugin(name);
         this.apiRegistry.unregister(name);

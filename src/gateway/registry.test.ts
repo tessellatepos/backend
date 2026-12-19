@@ -213,6 +213,7 @@ describe("plugin gateway declarations", () => {
         auth: false,
         memberAuth: false,
         payment: false,
+        tender: false,
     };
 
     it("builds the public path from the plugin name and route", () => {

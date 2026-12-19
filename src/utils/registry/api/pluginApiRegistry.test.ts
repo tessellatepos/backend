@@ -15,6 +15,7 @@ const none: PluginPermissionProvider = {
     auth: false,
     memberAuth: false,
     payment: false,
+    tender: false,
 };
 
 describe("plugin server context customer access", () => {

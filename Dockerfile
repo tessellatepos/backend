@@ -8,14 +8,15 @@ ENV pnpm_config_verify_deps_before_run=false
 # Validation builds in CI (CI_RESOLVED=1) install the graph that the check job
 # resolved, from a store staged beside it, with no network. They carry
 # .ci-deps/ (tarballs and store) and the resolved lockfile. The release-age and
-# trust policies need registry metadata, so they are off here: check and the
-# online store fetch already enforced them. Any other build
+# trust policies use the metadata cached by the staging fetch. The check and
+# online store fetch enforce them before this offline install. Any other build
 # ignores that directory.
 ARG CI_RESOLVED=
 COPY .ci-dep[s]/ ./.ci-deps/
 RUN --network=none if [ -n "$CI_RESOLVED" ]; then \
-        pnpm_config_minimum_release_age=0 pnpm_config_trust_policy=off \
-            pnpm install --frozen-lockfile --offline --ignore-scripts --store-dir .ci-deps/store; \
+        XDG_CACHE_HOME=/app/.ci-deps/cache \
+            pnpm install --frozen-lockfile --offline --ignore-scripts --store-dir .ci-deps/store \
+            '--config.minimumReleaseAgeExclude=@tessellatepos/*'; \
     fi
 RUN if [ -z "$CI_RESOLVED" ]; then \
         pnpm install --frozen-lockfile --ignore-scripts '--config.minimumReleaseAgeExclude=@tessellatepos/*'; \
@@ -39,7 +40,7 @@ RUN --network=none pnpm run build
 RUN --network=none \
     if [ -n "$CI_RESOLVED" ]; then \
         export pnpm_config_store_dir=/app/.ci-deps/store pnpm_config_offline=true \
-            pnpm_config_minimum_release_age=0 pnpm_config_trust_policy=off; \
+            XDG_CACHE_HOME=/app/.ci-deps/cache; \
     fi; \
     pnpm prune --prod --ignore-scripts '--config.minimumReleaseAgeExclude=@tessellatepos/*'
 

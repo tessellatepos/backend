@@ -9,6 +9,7 @@ import type {
     AuthProvider,
     MemberAuthProvider,
     PaymentProcessor,
+    Tender,
     HookContext,
     PluginTableHooks,
     HookDefinition,
@@ -21,6 +22,10 @@ import {
     validateMemberAuthProvider,
 } from "@/auth/members/providers";
 import { validatePaymentProcessor } from "@/services/processors/plugin";
+import { validateTender } from "@tessellatepos/plugin-sdk/server";
+
+/** The longest tender id a plugin may register. */
+export const MAX_TENDER_ID_LENGTH = 100;
 
 interface PluginMounts {
     ui: PluginUIMountDefinition[];
@@ -29,6 +34,7 @@ interface PluginMounts {
     auth: AuthProvider[];
     memberAuth: MemberAuthProvider[];
     paymentProcessor: PaymentProcessor[];
+    tender: Tender[];
 }
 
 type HookHandler = (...args: unknown[]) => unknown;
@@ -44,6 +50,7 @@ export class Plugin {
         auth: [],
         memberAuth: [],
         paymentProcessor: [],
+        tender: [],
     };
     private hookHandlers: Map<string, HookHandler[]> = new Map();
     private eventListeners: Map<string, EventHandler[]> = new Map();
@@ -69,8 +76,11 @@ export class Plugin {
      * plugin's namespace, likewise.
      * @throws AuthProviderError for an `auth` mount that is not allowed or
      * not valid
+     * A `tender` needs the TENDER permission, an id inside the plugin's
+     * namespace and an ACCOUNT or OTHER type.
      * @throws PaymentProcessorError for a `paymentProcessor` mount that is not
      * allowed or not valid
+     * @throws Error for a `tender` mount that is not allowed or not valid
      */
     public register<K extends keyof PluginMounts>(
         kind: K,
@@ -100,7 +110,33 @@ export class Plugin {
                 mount,
             );
         }
-        (this.mounts[kind] as PluginMounts[K][number][]).push(mount);
+        if (kind === "tender") {
+            const tender = mount as Tender;
+            validateTender(this.manifest, tender);
+            // The id is stored in the settlement table and shown on reports,
+            // so it is bounded here, not left to the database to refuse.
+            if (tender.id.length > MAX_TENDER_ID_LENGTH) {
+                throw new Error(
+                    `Plugin "${this.manifest.name}": tender id "${tender.id.slice(0, 40)}..." is ${tender.id.length} characters; the longest allowed is ${MAX_TENDER_ID_LENGTH}`,
+                );
+            }
+            if (
+                typeof tender.label !== "string" ||
+                tender.label.trim() === "" ||
+                typeof tender.authorize !== "function" ||
+                typeof tender.reverse !== "function"
+            ) {
+                throw new Error(
+                    `Plugin "${this.manifest.name}": tender "${tender.id}" needs a label, authorize and reverse`,
+                );
+            }
+        }
+        // Tenders are stored as a copy of what was validated, so editing the
+        // original object afterwards changes nothing that gets loaded.
+        const stored = kind === "tender" ? { ...(mount as Tender) } : mount;
+        (this.mounts[kind] as PluginMounts[K][number][]).push(
+            stored as PluginMounts[K][number],
+        );
     }
 
     // A "member" route is served on the public member surface, so it needs
