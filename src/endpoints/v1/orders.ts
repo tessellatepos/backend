@@ -64,6 +64,7 @@ import {
     toInternalOrder,
 } from "@/gateway/schemas/orders";
 import { pluginContext } from "@/utils/pluginContext";
+import { payWithPluginTender } from "@/services/tenders/pay";
 import type { TessellatePluginRegistry } from "@/utils/registry/plugin/pluginRegistry";
 
 const orderRouter: Router = express.Router();
@@ -551,6 +552,24 @@ orderRouter.get(
             logger.error("Failed to list physical orders", error);
             res.status(500).json({ message: "Failed to list physical orders" });
         }
+    },
+);
+
+// The till tenders plugins contributed, for "Select payment method". Empty
+// when the active provider cannot record them, so a till never offers a
+// method that pay-plugin would refuse. Declared before "/:orderId" so
+// "tenders" is not read as an order id.
+orderRouter.get(
+    "/tenders",
+    requireScope("orders:write"),
+    (req: Request, res: Response) => {
+        const supported =
+            providerInfo[getActiveProviderId()].canPayWithPluginTenders;
+        res.json({
+            tenders: supported
+                ? getPluginRegistry(req).getTenders().list()
+                : [],
+        });
     },
 );
 
@@ -1293,6 +1312,71 @@ orderRouter.post(
             }
             logger.error("Failed to pay with cash", error);
             res.status(500).json({ message: "Failed to pay with cash" });
+        }
+    },
+);
+
+/**
+ * Pays an open order with a plugin tender: `beforePayment`, the tender's
+ * `authorize`, then the order completes with the tender's type (ACCOUNT or
+ * OTHER). Body: `{ input?, deviceId? }`; `input` goes to `authorize` as is.
+ * Local provider only: otherwise 409 tenders_unsupported.
+ */
+orderRouter.post(
+    "/:orderId/pay-plugin/:tenderId",
+    requireScope("orders:write"),
+    async (
+        req: Request<{ orderId: string; tenderId: string }>,
+        res: Response,
+    ) => {
+        try {
+            const { orderId, tenderId } = req.params;
+            if (refuseOrderAccess(res, await checkOrderLocation(req, orderId)))
+                return;
+
+            if (!providerInfo[getActiveProviderId()].canPayWithPluginTenders) {
+                sendRefusal(res, {
+                    status: 409,
+                    code: "tenders_unsupported",
+                    message:
+                        "Plugin tenders need the local provider: the active provider cannot record them",
+                });
+                return;
+            }
+            const tender = getPluginRegistry(req).getTenders().get(tenderId);
+            if (!tender) {
+                sendRefusal(res, {
+                    status: 404,
+                    code: "tender_not_found",
+                    message: "No such tender",
+                });
+                return;
+            }
+            const principal = req.principal;
+            if (!principal) {
+                res.status(401).json({ message: "Not authenticated" });
+                return;
+            }
+
+            const result = await payWithPluginTender({
+                orderId,
+                tender,
+                principal,
+                input: req.body?.input,
+                registry: getPluginRegistry(req),
+                caller: req,
+                deviceId: resolveRequestDeviceId(req),
+            });
+            if (!result.ok) {
+                sendRefusal(res, result);
+                return;
+            }
+            res.status(200)
+                .header("Content-Type", "application/json")
+                .send(JSON.stringify(result.order, bigintReplacer));
+        } catch (error) {
+            logger.error("Failed to pay with a plugin tender", error);
+            res.status(500).json({ message: "Failed to pay with tender" });
         }
     },
 );

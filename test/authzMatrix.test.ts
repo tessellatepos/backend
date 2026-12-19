@@ -355,6 +355,9 @@ const AUTHZ_MATRIX: Record<string, MatrixRow> = {
     "POST /api/v1/orders/:orderId/pay-cash": OWNER_MANAGER_CASHIER_DEVICE(),
     "POST /api/v1/orders/:orderId/pay-mobile-reader":
         OWNER_MANAGER_CASHIER_DEVICE(),
+    "GET /api/v1/orders/tenders": OWNER_MANAGER_CASHIER_DEVICE(),
+    "POST /api/v1/orders/:orderId/pay-plugin/:tenderId":
+        OWNER_MANAGER_CASHIER_DEVICE(),
 
     // ── /api/v1/payments ────────────────────────────────────────────────────
     "GET /api/v1/payments/status": OWNER_MANAGER(),
@@ -380,6 +383,9 @@ const AUTHZ_MATRIX: Record<string, MatrixRow> = {
     "DELETE /api/v1/plugins-install/plugins/:name": OWNER_ONLY(),
     "GET /api/v1/plugins-install/hosts": OWNER_ONLY(),
     "DELETE /api/v1/plugins-install/hosts/:host": OWNER_ONLY(),
+
+    // ── /api/v1/tender-settlements ──────────────────────────────────────────
+    "GET /api/v1/tender-settlements/stale": OWNER_ONLY(),
 
     // ── /api/v1/setup ───────────────────────────────────────────────────────
     "GET /api/v1/setup/status": PUBLIC_INTERNAL(),

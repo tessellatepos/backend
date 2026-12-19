@@ -119,6 +119,8 @@ const WRITE_ROUTE_COVERAGE: Record<string, string> = {
         "reads only amountTendered + deviceId",
     "POST /api/v1/orders/:orderId/pay-mobile-reader":
         "reads only paymentId + deviceId",
+    "POST /api/v1/orders/:orderId/pay-plugin/:tenderId":
+        "reads only input (passed to the tender) + deviceId",
     // /api/v1/payments
     "PUT /api/v1/payments/processors/:processorId/locations/:locationId":
         "tested: strict allow-list (enabled, config) -> 400",
