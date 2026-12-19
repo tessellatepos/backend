@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
+    frontendAssets,
     frontendFallback,
     frontendPages,
     resolveFrontendDir,
@@ -55,6 +56,7 @@ describe("serving the built frontend", () => {
         writeFileSync(path.join(dir, "assets", "app-abc123.js"), "1;");
 
         server = await startTestApp((app) => {
+            app.use("/assets", ...frontendAssets(dir));
             app.use(frontendPages(dir));
             app.get("/", (_req, res) => {
                 res.json({ message: "welcome" });
@@ -169,7 +171,7 @@ describe("serving the built frontend", () => {
 
     it("does not redirect a directory path", async () => {
         const res = await get("/assets", { ...HTML });
-        assert.notEqual(res.status, 301);
+        assert.equal(res.status, 404);
     });
 
     it("keeps explicit non-HTML requests for app routes with the backend", async () => {
