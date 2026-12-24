@@ -33,7 +33,7 @@ describe("toApiItem", () => {
 
         // Compile-time check: money amounts on ApiItem are strings, not bigints
         const _typeChecks = () => {
-            // @ts-expect-error ApiMoney.amount is string, not bigint
+            // @ts-expect-error Serialized<Money>.amount is string, not bigint
             const _asBigint: bigint | undefined =
                 apiItem.variations[0].priceMoney?.amount;
             void _asBigint;

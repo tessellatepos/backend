@@ -11,15 +11,13 @@ import {
     sql,
     type SQL,
 } from "drizzle-orm";
-import { stripBigints } from "@tessellatepos/sdk";
+import { stripBigints, type Serialized } from "@tessellatepos/sdk";
 import type {
     CatalogFieldError,
     Item,
     ItemCategoryInput,
     ItemQuery,
     ItemVariation,
-    ItemVariationLocationOverrides,
-    Money,
 } from "@tessellatepos/sdk";
 import { drizzleDB } from "@/services/db/postgres";
 import {
@@ -101,33 +99,9 @@ function escapeLike(text: string): string {
     return text.replace(/[\\%_]/g, "\\$&");
 }
 
-export type ApiMoney = Omit<Money, "amount"> & { amount: string };
-
-export type ApiItemVariationLocationOverride = Omit<
-    ItemVariationLocationOverrides,
-    "priceMoney"
-> & {
-    priceMoney?: ApiMoney;
+export type ApiItem = Omit<Serialized<Item>, "variations"> & {
+    variations: Serialized<ItemVariation>[];
 };
-
-export type ApiItemVariation = Omit<
-    ItemVariation,
-    "priceMoney" | "locationOverrides"
-> & {
-    priceMoney?: ApiMoney;
-    locationOverrides?: ApiItemVariationLocationOverride[] | null;
-};
-
-export type ApiItem = Omit<Item, "variations"> & {
-    variations: ApiItemVariation[];
-};
-
-function toApiMoney(money: Money): ApiMoney {
-    return {
-        ...money,
-        amount: money.amount.toString(),
-    };
-}
 
 /**
  * Converts an Item for the wire: money as digit strings and each variation
@@ -136,46 +110,16 @@ function toApiMoney(money: Money): ApiMoney {
  * @returns the JSON-safe item
  */
 export function toApiItem(item: Item): ApiItem {
+    const plain = stripBigints(item);
+    if (!plain) {
+        throw new Error("Expected item to serialize to an object");
+    }
     return {
-        ...item,
-        variations: (item.variations ?? []).map((v): ApiItemVariation => {
-            const { priceMoney, locationOverrides, ...rest } = v;
-            return {
-                ...rest,
-                id: v.itemId,
-                ...(priceMoney !== undefined
-                    ? { priceMoney: toApiMoney(priceMoney) }
-                    : {}),
-                ...(locationOverrides !== undefined
-                    ? {
-                          locationOverrides:
-                              locationOverrides === null
-                                  ? null
-                                  : locationOverrides.map(
-                                        (
-                                            o,
-                                        ): ApiItemVariationLocationOverride => {
-                                            const {
-                                                priceMoney: overridePrice,
-                                                ...overrideRest
-                                            } = o;
-                                            return {
-                                                ...overrideRest,
-                                                ...(overridePrice !== undefined
-                                                    ? {
-                                                          priceMoney:
-                                                              toApiMoney(
-                                                                  overridePrice,
-                                                              ),
-                                                      }
-                                                    : {}),
-                                            };
-                                        },
-                                    ),
-                      }
-                    : {}),
-            };
-        }),
+        ...plain,
+        variations: (plain.variations ?? []).map((v) => ({
+            ...v,
+            id: v.itemId,
+        })),
     };
 }
 
