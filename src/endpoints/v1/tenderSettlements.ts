@@ -23,6 +23,7 @@ settlementsRouter.use(requireScope("plugins:admin"));
 
 const STATES: SettlementState[] = [
     "authorized",
+    "paying",
     "completed",
     "compensating",
     "reversed",
@@ -41,8 +42,10 @@ function integer(value: unknown, fallback: number, max: number): number | null {
 /**
  * GET /api/v1/tender-settlements/stale
  *
- * Read-only. Lists plugin tender settlements stuck in `compensating` and
- * `ambiguous` (or the `states` asked for) for at least `olderThanMinutes`
+ * Read-only. Lists plugin tender settlements someone may have to act on
+ * (`paying`, `compensating`, `ambiguous`, `authorized` with a provider, and
+ * `reversed` whose provider refund is not complete; or the `states` asked
+ * for) for at least `olderThanMinutes`
  * (default 15), oldest first, at most `limit` (default 100, up to 500). A
  * stale row means a reverse that never finished or whose outcome is unknown:
  * check the plugin's ledger and resolve it by hand. Nothing is cleared here.

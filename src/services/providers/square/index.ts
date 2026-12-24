@@ -40,6 +40,13 @@ import {
     toSquareUpdateBody,
 } from "./customers";
 import {
+    checkExternalTender,
+    getExternalRefund,
+    isExternalPaymentRefunded,
+    payWithExternalTender,
+    refundExternalPayment,
+} from "./externalTender";
+import {
     getDecryptedAccessToken,
     getSquareEnvironment,
 } from "@/services/squareOauth";
@@ -770,6 +777,15 @@ export const squareProvider: CatalogProvider &
     getTerminalCheckoutStatus,
     payCash,
     confirmMobileReaderPayment,
+    checkExternalTender: (orderId, amount) =>
+        checkExternalTender(client, orderId, amount),
+    payWithExternalTender: (orderId, amount, tender) =>
+        payWithExternalTender(client, orderId, amount, tender),
+    refundExternalPayment: (paymentId, amount, options) =>
+        refundExternalPayment(client, paymentId, amount, options),
+    getExternalRefund: (refundId) => getExternalRefund(client, refundId),
+    isExternalPaymentRefunded: (paymentId) =>
+        isExternalPaymentRefunded(client, paymentId),
     createDeviceCode,
     getDeviceCode,
 };

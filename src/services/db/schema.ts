@@ -598,8 +598,23 @@ export const tenderSettlementsTable = pgTable(
         tenderId: varchar("tender_id", { length: 255 }).notNull(),
         reference: text("reference").notNull(),
         referenceHash: varchar("reference_hash", { length: 64 }).notNull(),
-        // authorized | completed | compensating | reversed | ambiguous
+        // authorized | paying | completed | compensating | reversed | ambiguous
         state: varchar("state", { length: 20 }).notNull(),
+        // Set with the approval when a provider records the tender (Square):
+        // the provider, and the amount and currency that were approved. Null
+        // for a tender the local provider settled, and on older rows.
+        provider: varchar("provider", { length: 20 }),
+        chargeAmount: text("charge_amount"),
+        chargeCurrency: varchar("charge_currency", { length: 3 }),
+        // Who may ask the provider to record the payment now: the token of
+        // the request that moved the row to `paying`.
+        providerAskedBy: varchar("provider_asked_by", { length: 36 }),
+        // The provider's payment (written when the order is completed) and its
+        // refund with the refund's last known status. A `reversed` row with a
+        // payment id and no COMPLETED refund means a refund is still owed.
+        providerPaymentId: text("provider_payment_id"),
+        providerRefundId: text("provider_refund_id"),
+        providerRefundStatus: varchar("provider_refund_status", { length: 20 }),
         createdAt: timestamp("created_at", { withTimezone: true })
             .defaultNow()
             .notNull(),

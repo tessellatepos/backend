@@ -12,9 +12,14 @@ import {
     sql,
     type SQL,
 } from "drizzle-orm";
-import { onlinePaymentsTable, ordersTable } from "./schema";
+import {
+    onlinePaymentsTable,
+    ordersTable,
+    tenderSettlementsTable,
+} from "./schema";
 import { drizzleDB } from "@/services/db/postgres";
 import { parseMoney, stripBigints } from "@tessellatepos/sdk";
+import { pluginTendersOf } from "@/services/tenders/record";
 import type {
     CartItem,
     Discount,
@@ -129,7 +134,7 @@ export async function insertOrder(
  */
 export async function syncOrderFromSquare(
     order: Order,
-    db: TDrizzleDB = drizzleDB,
+    db: Pick<typeof drizzleDB, "transaction"> = drizzleDB,
     deviceId?: string | null,
 ) {
     if (!order.referenceId) {
@@ -140,14 +145,43 @@ export async function syncOrderFromSquare(
     const effectiveDeviceId = deviceId ?? order.deviceId ?? null;
     const { deviceId: _unusedDeviceId, ...rest } = dbOrder;
     void _unusedDeviceId;
-    await db
-        .update(ordersTable)
-        .set({
-            ...rest,
-            ...(effectiveDeviceId ? { deviceId: effectiveDeviceId } : {}),
-            updatedAt: new Date(),
-        })
-        .where(eq(ordersTable.referenceId, order.referenceId));
+    // A plugin tender is recorded in Square as a plain external payment, so
+    // Square's copy cannot say which tender it was, and after a refund it
+    // still says COMPLETED. Our row is the truth for those fields, from the
+    // moment Square may hold the payment (a `paying` settlement). The decision
+    // and the write happen in one transaction with the order row locked, so a
+    // completion cannot land between them.
+    await db.transaction(async (tx) => {
+        const [current] = await tx
+            .select({ tenders: ordersTable.tenders })
+            .from(ordersTable)
+            .where(eq(ordersTable.referenceId, order.referenceId!))
+            .limit(1)
+            .for("update");
+        const [paying] = await tx
+            .select({ state: tenderSettlementsTable.state })
+            .from(tenderSettlementsTable)
+            .where(
+                and(
+                    eq(tenderSettlementsTable.orderId, order.referenceId!),
+                    eq(tenderSettlementsTable.state, "paying"),
+                ),
+            )
+            .limit(1);
+        if (pluginTendersOf(current?.tenders).length > 0 || paying) {
+            delete (rest as Partial<typeof rest>).tenders;
+            delete (rest as Partial<typeof rest>).state;
+            delete (rest as Partial<typeof rest>).version;
+        }
+        await tx
+            .update(ordersTable)
+            .set({
+                ...rest,
+                ...(effectiveDeviceId ? { deviceId: effectiveDeviceId } : {}),
+                updatedAt: new Date(),
+            })
+            .where(eq(ordersTable.referenceId, order.referenceId!));
+    });
     return {
         ...rest,
         ...(effectiveDeviceId ? { deviceId: effectiveDeviceId } : {}),

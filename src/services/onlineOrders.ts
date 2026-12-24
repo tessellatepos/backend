@@ -45,6 +45,7 @@ import {
     type PaymentProcessorRegistry,
 } from "@/services/processors/registry";
 import { withRedisLock } from "@/gateway/createGuard";
+import { cancelUnlessUnsettled } from "@/services/tenders/cancelGuard";
 import type { TessellatePluginRegistry } from "@/utils/registry/plugin/pluginRegistry";
 
 const logger = new Logger({ name: "gateway" });
@@ -514,7 +515,24 @@ export async function cancelUnpaidOrder(
                     "A payment for this order is in progress: wait for it to finish or expire",
                 );
             }
-            return getActiveProvider().cancelOrder(row.id ?? row.referenceId);
+            const guarded = await cancelUnlessUnsettled(row.referenceId, () =>
+                getActiveProvider().cancelOrder(row.id ?? row.referenceId),
+            );
+            if (guarded.status === "unresolved") {
+                return refuse(
+                    409,
+                    "settlement_unresolved",
+                    "A payment on this order isn't settled yet: the owner has to resolve it before the order can be canceled",
+                );
+            }
+            if (guarded.status === "busy") {
+                return refuse(
+                    409,
+                    "payment_in_progress",
+                    "A payment for this order is in progress: wait for it to finish",
+                );
+            }
+            return guarded.value;
         },
     );
     if (!locked) {

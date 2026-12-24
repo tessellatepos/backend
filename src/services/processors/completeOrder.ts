@@ -11,7 +11,10 @@ import {
     emitPaymentStatusEvent,
 } from "@/services/websocket/events";
 import { pluginContext } from "@/utils/pluginContext";
-import { transition, type SettlementKey } from "@/services/tenders/settlement";
+import {
+    completeSettlement,
+    type SettlementKey,
+} from "@/services/tenders/settlement";
 import type { TessellatePluginRegistry } from "@/utils/registry/plugin/pluginRegistry";
 
 export type CompleteOrderResult =
@@ -22,7 +25,7 @@ export type CompleteOrderResult =
     /** Canceled (e.g. expired) before the money arrived; left as it is. */
     | { outcome: "canceled" }
     | { outcome: "amount_mismatch" }
-    /** The plugin tender settlement was no longer `authorized`. */
+    /** The plugin tender settlement was no longer `authorized` or `paying`. */
     | { outcome: "settlement_lost" }
     | { outcome: "not_found" };
 
@@ -46,8 +49,11 @@ export type CompleteOrderResult =
  * @param payment.deviceId the till that took the payment, kept on the order
  * when the order has none yet
  * @param payment.settlement a plugin tender settlement that must still be
- * `authorized`; it moves to `completed` in the same transaction, so a worker
- * whose settlement was compensated meanwhile cannot complete the order
+ * `authorized` (or `paying`, with `providerPaymentId`); it moves to
+ * `completed` in the same transaction, so a worker whose settlement was
+ * compensated meanwhile cannot complete the order
+ * @param payment.providerPaymentId the provider's payment for that settlement,
+ * stored on it as it completes
  * @param payment.caller the authenticated till caller, for plugin payments;
  * left out for processor webhooks
  * @param registry the plugin registry to emit on
@@ -61,6 +67,8 @@ export async function completeOrderFromPayment(
         tender?: { type: TenderType; fields?: Record<string, unknown> };
         deviceId?: string | null;
         settlement?: SettlementKey;
+        /** The provider's payment, written to the settlement with the order. */
+        providerPaymentId?: string;
         caller?: Pick<Request, "principal">;
     },
     registry: TessellatePluginRegistry,
@@ -96,10 +104,9 @@ export async function completeOrderFromPayment(
 
             if (
                 payment.settlement &&
-                !(await transition(
+                !(await completeSettlement(
                     payment.settlement,
-                    "authorized",
-                    "completed",
+                    payment.providerPaymentId,
                     tx,
                 ))
             ) {

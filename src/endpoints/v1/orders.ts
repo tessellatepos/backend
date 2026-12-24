@@ -1320,7 +1320,8 @@ orderRouter.post(
  * Pays an open order with a plugin tender: `beforePayment`, the tender's
  * `authorize`, then the order completes with the tender's type (ACCOUNT or
  * OTHER). Body: `{ input?, deviceId? }`; `input` goes to `authorize` as is.
- * Local provider only: otherwise 409 tenders_unsupported.
+ * The active provider has to record the payment (local, and Square as an
+ * external payment): otherwise 409 tenders_unsupported.
  */
 orderRouter.post(
     "/:orderId/pay-plugin/:tenderId",
@@ -1338,8 +1339,7 @@ orderRouter.post(
                 sendRefusal(res, {
                     status: 409,
                     code: "tenders_unsupported",
-                    message:
-                        "Plugin tenders need the local provider: the active provider cannot record them",
+                    message: "The active provider cannot record plugin tenders",
                 });
                 return;
             }

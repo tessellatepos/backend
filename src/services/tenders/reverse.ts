@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { Logger } from "tslog";
-import { stripBigints } from "@tessellatepos/sdk";
+import { parseMoney, stripBigints } from "@tessellatepos/sdk";
 import type { Order } from "@tessellatepos/sdk";
 import { events } from "@tessellatepos/plugin-sdk/server";
 import type { Request } from "express";
@@ -10,10 +10,14 @@ import { ordersTable } from "@/services/db/schema";
 import { getOrderByAnyId, rowToOrder } from "@/services/db/orders";
 import { pluginContext } from "@/utils/pluginContext";
 import type { TessellatePluginRegistry } from "@/utils/registry/plugin/pluginRegistry";
+import { getProviderById } from "@/services/providers";
 import { pluginTendersOf, type StoredTender } from "./record";
 import {
     claimRefund,
     describeReference,
+    getProviderSide,
+    providerIdempotencyKey,
+    recordProviderRefund,
     transition,
     type SettlementKey,
 } from "./settlement";
@@ -35,6 +39,136 @@ const refuse = (
     code,
     message,
 });
+
+const FINAL_FAILURES = ["FAILED", "REJECTED"];
+
+/**
+ * Before the plugin is reversed: the provider payment must be there to refund
+ * and untouched. A payment refunded elsewhere (the Square dashboard) would
+ * make our refund fail after the tab was already credited.
+ * @returns a refusal, or null when the refund may start
+ */
+async function checkRefundable(
+    tender: StoredTender,
+    key: SettlementKey,
+): Promise<RefundResult | null> {
+    const record = tender.pluginTender!;
+    const side = await getProviderSide(key);
+    if (!side?.provider || side.state !== "completed") return null;
+    const paid = record.providerPayment;
+    if (!paid) {
+        return refuse(
+            409,
+            "provider_payment_missing",
+            `${record.label} was recorded with ${side.provider} but the order does not say which payment; nothing was reversed, reconcile it by hand`,
+        );
+    }
+    try {
+        const provider = getProviderById(paid.provider);
+        if (await provider.isExternalPaymentRefunded?.(paid.paymentId)) {
+            return refuse(
+                409,
+                "provider_already_refunded",
+                `The ${paid.provider} payment was already refunded outside this app; nothing was reversed, reconcile it by hand`,
+            );
+        }
+    } catch (error) {
+        logger.error(`Could not read ${paid.provider} payment`, error);
+        return refuse(
+            502,
+            "provider_unavailable",
+            `The ${paid.provider} payment could not be checked; nothing was reversed, try again`,
+        );
+    }
+    return null;
+}
+
+/**
+ * Refunds a tender's payment at the provider that took it. The provider is
+ * the one named on the tender, not the active one: a store that switched
+ * provider since still owes its customer the refund. Only a `COMPLETED`
+ * refund finishes the cancel: the refund id and status are stored, a pending
+ * refund is read again by id (never created twice), and a failed one makes
+ * the next attempt a new request.
+ * @returns a refusal when the refund is not done, null when it is done
+ *  or there was nothing to refund
+ */
+async function refundAtProvider(
+    tender: StoredTender,
+    key: SettlementKey,
+    orderId: string,
+): Promise<RefundResult | null> {
+    const record = tender.pluginTender!;
+    const paid = record.providerPayment;
+    if (!paid) return null;
+    const side = await getProviderSide(key);
+    if (side?.providerRefundStatus === "COMPLETED") return null;
+    const amount = parseMoney(tender.amountMoney);
+    const provider = getProviderById(paid.provider);
+    const owed = (code: string, message: string) =>
+        refuse(
+            502,
+            code,
+            `${record.label} was reversed, but ${message}; retry the refund to finish it (${record.label} is not reversed again)`,
+        );
+    if (!amount || !provider.refundExternalPayment) {
+        logger.error(
+            `Order ${orderId}: cannot refund payment ${paid.paymentId} at ${paid.provider}`,
+        );
+        return owed(
+            "provider_refund_failed",
+            `the ${paid.provider} refund cannot be made`,
+        );
+    }
+    try {
+        const refundId = side?.providerRefundId ?? null;
+        const failed = FINAL_FAILURES.includes(
+            side?.providerRefundStatus ?? "",
+        );
+        let status: string | null;
+        if (refundId && !failed && provider.getExternalRefund) {
+            status = (await provider.getExternalRefund(refundId)).status;
+            await recordProviderRefund(key, refundId, status);
+        } else {
+            const made = await provider.refundExternalPayment(
+                paid.paymentId,
+                amount,
+                {
+                    idempotencyKey: providerIdempotencyKey(
+                        key,
+                        "refund",
+                        failed ? refundId : null,
+                    ),
+                    reason: `Refund of ${record.label}`,
+                },
+            );
+            status = made.status;
+            await recordProviderRefund(key, made.refundId, status);
+        }
+        if (status === "COMPLETED") return null;
+        logger.error(
+            `Order ${orderId}: ${paid.provider} refund of payment ${paid.paymentId} is ${status ?? "without a status"}; tender "${record.tenderId}" reference ${describeReference(record.reference)} is reversed, the refund is owed`,
+        );
+        return FINAL_FAILURES.includes(status ?? "")
+            ? owed(
+                  "provider_refund_failed",
+                  `the ${paid.provider} refund was ${status}`,
+              )
+            : owed(
+                  "provider_refund_pending",
+                  `the ${paid.provider} refund is not complete yet (${status ?? "no status"})`,
+              );
+    } catch (error) {
+        logger.error(
+            `Order ${orderId}: refund of ${paid.provider} payment ${paid.paymentId} failed; tender "${record.tenderId}" reference ${describeReference(record.reference)} is reversed, the refund is owed`,
+            error,
+        );
+        return owed(
+            "provider_refund_failed",
+            `the ${paid.provider} refund failed`,
+        );
+    }
+}
 
 /**
  * Cancels (refunds) an order that a plugin tender paid: each tender that is
@@ -85,6 +219,8 @@ export async function refundPluginTenderOrder(
                     tenderId: record.tenderId,
                     reference: record.reference,
                 };
+                const unfit = await checkRefundable(tender, key);
+                if (unfit) return unfit;
                 // The refund is claimed in the database before the plugin is
                 // called, so a second refund cannot call `reverse` again
                 // while this one is running or its outcome is unknown.
@@ -169,6 +305,18 @@ export async function refundPluginTenderOrder(
                         );
                     }
                 }
+                // The plugin has undone the tender (now or on an earlier
+                // try). If a provider recorded the payment on its own books,
+                // that payment is refunded next. A failure leaves the
+                // settlement `reversed` and the tender unmarked, so a retry
+                // skips the plugin and only repeats this step, with the same
+                // idempotency key.
+                const providerFailure = await refundAtProvider(
+                    tender,
+                    key,
+                    orderId,
+                );
+                if (providerFailure) return providerFailure;
                 stored = stored.map((t) =>
                     t === tender
                         ? {
