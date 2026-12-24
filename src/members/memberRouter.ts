@@ -13,6 +13,7 @@ import express, {
 import { randomBytes } from "node:crypto";
 import { Logger } from "tslog";
 import { events } from "@tessellatepos/plugin-sdk/server";
+import { pluginContext } from "@/utils/pluginContext";
 import type { Member } from "@tessellatepos/sdk";
 import {
     MEMBER_COOKIE,
@@ -73,18 +74,21 @@ export interface MemberRouterOptions {
 /**
  * Member events go to the owning plugin only.
  * @param registry the plugin registry
+ * @param req request that triggered the change
  * @returns the events sink
  */
 export function memberEventsFor(
     registry: TessellatePluginRegistry,
+    req: Pick<Request, "principal">,
 ): MemberEvents {
+    const ctx = pluginContext(req);
     return {
         created: (m) =>
-            registry.emitToPlugin(m.plugin, events.memberCreated, m),
+            registry.emitToPlugin(m.plugin, events.memberCreated, m, ctx),
         updated: (m, prev) =>
-            registry.emitToPlugin(m.plugin, events.memberUpdated, m, prev),
+            registry.emitToPlugin(m.plugin, events.memberUpdated, m, prev, ctx),
         deleted: (m) =>
-            registry.emitToPlugin(m.plugin, events.memberDeleted, m.id),
+            registry.emitToPlugin(m.plugin, events.memberDeleted, m.id, ctx),
     };
 }
 
@@ -159,7 +163,7 @@ export function createMemberRouter(options: MemberRouterOptions): Router {
     const doFetch = options.fetch ?? fetch;
     const limiter = options.limiter ?? redisMemberLimiter;
     const eventsFor =
-        options.eventsFor ?? ((req) => memberEventsFor(registryOf(req)));
+        options.eventsFor ?? ((req) => memberEventsFor(registryOf(req), req));
 
     const limit: RequestHandler = async (req, res, next) => {
         try {

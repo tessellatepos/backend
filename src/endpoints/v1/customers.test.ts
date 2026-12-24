@@ -58,6 +58,15 @@ describe("customers endpoints", () => {
                 };
             });
             plugin.on(events.customerCreated, (c) => log("created", c));
+            plugin.on(events.customerCreated, (c, ctx) =>
+                log("context", c.id, ctx),
+            );
+            plugin.on(events.customerUpdated, (c, previous, ctx) =>
+                log("context", c.given_name, previous.given_name, ctx),
+            );
+            plugin.on(events.customerDeleted, (id, ctx) =>
+                log("context", id, ctx),
+            );
             plugin.on(events.customerUpdated, (c, p) => log("updated", c, p));
             plugin.on(events.customerDeleted, (id) => log("deleted", id));
             await registry.loadPlugin(name, plugin);
@@ -363,6 +372,33 @@ describe("customers endpoints", () => {
             await app.request("PUT", `/customers/${body.id}`, ada);
             const calls = seen["allowed:hook"] as [{ existingId?: string }][];
             assert.equal(calls[1][0].existingId, body.id);
+        });
+
+        it("appends the caller on POST, PUT, PATCH and DELETE", async () => {
+            const { body } = await app.request("POST", "/customers", ada);
+            const path = `/customers/${body.id}`;
+            await app.request("PUT", path, { ...ada, given_name: "Augusta" });
+            await app.request("PATCH", path, { given_name: "Grace" });
+            await app.request("DELETE", path);
+            await settle();
+
+            const ctx = {
+                principal: {
+                    kind: "user",
+                    id: "test-owner",
+                    display_name: "Test Owner",
+                    roles: ["owner"],
+                    scopes: ["*"],
+                    location_ids: "all",
+                },
+                source: null,
+            };
+            assert.deepEqual(seen["allowed:context"], [
+                [body.id, ctx],
+                ["Augusta", "Ada", ctx],
+                ["Grace", "Augusta", ctx],
+                [body.id, ctx],
+            ]);
         });
 
         it("fires each event once with the right payloads", async () => {

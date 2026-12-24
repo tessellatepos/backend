@@ -215,6 +215,7 @@ customerRouter.post(
                 CUSTOMER_ONLY,
                 events.customerCreated,
                 customer,
+                pluginContext(req),
             );
             res.status(201).json(customer);
         } catch (error) {
@@ -246,6 +247,7 @@ customerRouter.put(
                 events.customerUpdated,
                 customer,
                 previous,
+                pluginContext(req),
             );
             res.json(customer);
         } catch (error) {
@@ -289,6 +291,7 @@ customerRouter.patch(
                 events.customerUpdated,
                 customer,
                 previous,
+                pluginContext(req),
             );
             res.json(customer);
         } catch (error) {
@@ -311,6 +314,7 @@ customerRouter.delete(
                 CUSTOMER_ONLY,
                 events.customerDeleted,
                 id,
+                pluginContext(req),
             );
             res.status(200).json({ message: "Customer deleted" });
         } catch (error) {
