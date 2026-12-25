@@ -1,3 +1,4 @@
+import type { TDrizzleDB as OrderTransaction } from "@/services/db/orders";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { parseMoney, stripBigints } from "@tessellatepos/sdk";
 import type {
@@ -102,61 +103,66 @@ export async function warnIfOnlineCheckoutLive(
  * @returns true if the order was found and marked paid
  */
 async function markOrderPaidWithCard(orderId: string): Promise<boolean> {
-    const paid = await markOrderPaidWithCardTx(orderId);
+    const paid = await drizzleDB.transaction((tx) =>
+        markOrderPaidWithCardTx(orderId, tx),
+    );
     if (paid) await warnIfOnlineCheckoutLive(orderId);
     return paid;
 }
 
-async function markOrderPaidWithCardTx(orderId: string): Promise<boolean> {
-    return drizzleDB.transaction(async (tx) => {
-        const row = await getOrderById(orderId, tx);
-        if (!row) return false;
-        if (row.state === "COMPLETED") {
-            throw new OrderConflictError("Order is already paid");
-        }
-        if (row.state === "CANCELED") {
-            throw new OrderConflictError("Order is canceled");
-        }
+async function markOrderPaidWithCardTx(
+    orderId: string,
+    tx: OrderTransaction,
+    paymentId?: string,
+): Promise<boolean> {
+    const row = await getOrderById(orderId, tx);
+    if (!row) return false;
+    if (row.state === "COMPLETED") {
+        throw new OrderConflictError("Order is already paid");
+    }
+    if (row.state === "CANCELED") {
+        throw new OrderConflictError("Order is canceled");
+    }
 
-        const orderAmount = parseMoney(row.totalMoney);
-        if (!orderAmount?.amount) return false;
+    const orderAmount = parseMoney(row.totalMoney);
+    if (!orderAmount?.amount) return false;
 
-        const tender: Tender = {
-            id: crypto.randomUUID(),
-            locationId: row.locationId,
-            transactionId: crypto.randomUUID(),
-            type: "CARD",
-            amountMoney: orderAmount,
-        };
+    const tender: Tender = {
+        id: crypto.randomUUID(),
+        locationId: row.locationId,
+        transactionId: crypto.randomUUID(),
+        type: "CARD",
+        ...(paymentId ? { paymentId } : {}),
+        amountMoney: orderAmount,
+    };
 
-        const currentVersion = row.version ?? 0;
-        const result = await tx
-            .update(ordersTable)
-            .set({
-                state: "COMPLETED",
-                tenders: stripBigints([
-                    ...((row.tenders as Tender[] | null) ?? []),
-                    tender,
-                ]),
-                version: currentVersion + 1,
-                updatedAt: new Date(),
-            })
-            .where(
-                and(
-                    eq(ordersTable.referenceId, orderId),
-                    versionMatches(row.version),
-                ),
-            )
-            .returning({ id: ordersTable.id });
+    const currentVersion = row.version ?? 0;
+    const result = await tx
+        .update(ordersTable)
+        .set({
+            state: "COMPLETED",
+            tenders: stripBigints([
+                ...((row.tenders as Tender[] | null) ?? []),
+                tender,
+            ]),
+            version: currentVersion + 1,
+            updatedAt: new Date(),
+        })
+        .where(
+            and(
+                eq(ordersTable.referenceId, orderId),
+                versionMatches(row.version),
+            ),
+        )
+        .returning({ id: ordersTable.id });
 
-        if (result.length === 0) {
-            throw new OrderConflictError(
-                "Concurrent modification detected — order was updated by another payment",
-            );
-        }
+    if (result.length === 0) {
+        throw new OrderConflictError(
+            "Concurrent modification detected — order was updated by another payment",
+        );
+    }
 
-        return true;
-    });
+    return true;
 }
 
 /**
@@ -486,15 +492,17 @@ async function getTerminalCheckoutStatus(
  * Reader here, so the payment is recorded immediately rather than verified
  * against a real payment object.
  * @param orderId the order the payment is for
- * @param paymentId the payment id supplied by the caller (unused, no external payment to verify)
+ * @param paymentId the payment id to store on the card tender
+ * @param tx the transaction holding the order lock
  * @returns true if the order was found and marked paid
  */
 async function confirmMobileReaderPayment(
     orderId: string,
     paymentId: string,
+    tx: OrderTransaction = drizzleDB,
 ): Promise<boolean> {
     if (!orderId || !paymentId) return false;
-    return markOrderPaidWithCard(orderId);
+    return markOrderPaidWithCardTx(orderId, tx, paymentId);
 }
 
 /**

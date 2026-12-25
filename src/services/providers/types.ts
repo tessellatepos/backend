@@ -1,3 +1,4 @@
+import type { TDrizzleDB as OrderTransaction } from "@/services/db/orders";
 import type {
     CatalogImportReport,
     Customer,
@@ -206,6 +207,7 @@ export interface PaymentProvider {
     confirmMobileReaderPayment?(
         orderId: string,
         paymentId: string,
+        tx?: OrderTransaction,
     ): Promise<boolean>;
     /**
      * Before a plugin is asked to charge: whether the provider can record an

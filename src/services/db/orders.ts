@@ -30,7 +30,7 @@ import type {
 } from "@tessellatepos/sdk";
 
 // The db or a transaction: only the query builders are used
-type TDrizzleDB = Pick<
+export type TDrizzleDB = Pick<
     typeof drizzleDB,
     "select" | "insert" | "update" | "delete"
 >;
