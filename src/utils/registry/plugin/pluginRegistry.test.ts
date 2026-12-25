@@ -1,3 +1,5 @@
+import type { Member, Principal } from "@tessellatepos/sdk";
+import { memberEventsFor } from "@/members/memberRouter";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -68,14 +70,22 @@ describe("permission-filtered dispatch", () => {
 
     it("emitTo with requires only calls permitted plugins", async () => {
         const { registry, calls } = await setup();
-        registry.emitTo({ requires: "customer" }, events.customerDeleted, "c1");
+        registry.emitTo(
+            { requires: "customer" },
+            events.customerDeleted,
+            "c1",
+            { principal: null, source: null },
+        );
         await new Promise((resolve) => setImmediate(resolve));
         assert.deepEqual(calls, ["allowed:event"]);
     });
 
     it("emit without a filter still reaches every plugin", async () => {
         const { registry, calls } = await setup();
-        registry.emit(events.customerDeleted, "c1");
+        registry.emit(events.customerDeleted, "c1", {
+            principal: null,
+            source: null,
+        });
         await new Promise((resolve) => setImmediate(resolve));
         assert.deepEqual(calls, ["allowed:event", "denied:event"]);
     });
@@ -185,4 +195,57 @@ describe("manifest pagePaths collision checks", () => {
             false,
         );
     });
+});
+
+it("sends member changes and their caller only to the owning plugin", async () => {
+    const registry = new TessellatePluginRegistry();
+    const calls: unknown[][] = [];
+    for (const name of ["owner", "other"]) {
+        const plugin = new Plugin(manifest, {
+            ...permissions(false),
+            memberAuth: true,
+        });
+        plugin.on(events.memberCreated, (member, ctx) =>
+            calls.push([name, member, ctx]),
+        );
+        plugin.on(events.memberUpdated, (member, prev, ctx) =>
+            calls.push([name, member, prev, ctx]),
+        );
+        plugin.on(events.memberDeleted, (id, ctx) =>
+            calls.push([name, id, ctx]),
+        );
+        await registry.loadPlugin(name, plugin);
+    }
+    const member: Member = {
+        id: "m1",
+        plugin: "owner",
+        provider: "login",
+        external_id: "external",
+        display_name: "Ada",
+        email: "ada@example.test",
+        status: "pending",
+        customer_id: null,
+        created_at: "2026-01-01",
+        updated_at: "2026-01-01",
+        last_login_at: null,
+    };
+    const active: Member = { ...member, status: "active" };
+    memberEventsFor(registry, { principal: null }).created(member);
+    const principal: Principal = {
+        kind: "user",
+        id: "staff",
+        display_name: "Staff",
+        roles: ["owner"],
+        scopes: ["*"],
+        location_ids: "all",
+    };
+    const staff = memberEventsFor(registry, { principal });
+    staff.updated(active, member);
+    staff.deleted(active);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(calls, [
+        ["owner", member, { principal: null, source: null }],
+        ["owner", active, member, { principal, source: null }],
+        ["owner", member.id, { principal, source: null }],
+    ]);
 });

@@ -187,7 +187,7 @@ memberRouter.patch("/:id", requireScope("members:write"), async (req, res) => {
         const member = await updateMember(
             id,
             patch,
-            memberEventsFor(pluginRegistry(req)),
+            memberEventsFor(pluginRegistry(req), req),
         );
         if (!member) {
             res.status(404).json({ message: "Member not found" });
@@ -204,7 +204,7 @@ memberRouter.delete("/:id", requireScope("members:admin"), async (req, res) => {
     try {
         const removed = await removeMember(
             id,
-            memberEventsFor(pluginRegistry(req)),
+            memberEventsFor(pluginRegistry(req), req),
         );
         if (!removed) {
             res.status(404).json({ message: "Member not found" });
