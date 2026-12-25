@@ -596,7 +596,11 @@ async function confirmMobileReaderPayment(
         return false;
     }
 
-    return payment.amountMoney.amount === order.totalMoney.amount;
+    return (
+        !!order.totalMoney.currency &&
+        payment.amountMoney.currency === order.totalMoney.currency &&
+        payment.amountMoney.amount === order.totalMoney.amount
+    );
 }
 
 /**

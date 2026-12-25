@@ -64,6 +64,7 @@ import {
     toInternalOrder,
 } from "@/gateway/schemas/orders";
 import { pluginContext } from "@/utils/pluginContext";
+import { confirmReader } from "@/services/readerConfirmation";
 import { payWithPluginTender } from "@/services/tenders/pay";
 import type { TessellatePluginRegistry } from "@/utils/registry/plugin/pluginRegistry";
 
@@ -1391,7 +1392,8 @@ orderRouter.post(
         const provider = getActiveProvider();
         try {
             const orderId = req.params.orderId;
-            const paymentId = req.body?.paymentId;
+            const sentId: unknown = req.body?.paymentId;
+            const paymentId = typeof sentId === "string" ? sentId.trim() : "";
 
             if (refuseOrderAccess(res, await checkOrderLocation(req, orderId)))
                 return;
@@ -1408,76 +1410,52 @@ orderRouter.post(
                 return;
             }
 
-            if (!provider.confirmMobileReaderPayment) {
-                res.status(400).json({
-                    message:
-                        "Mobile reader payment is not supported by this provider",
-                });
-                return;
-            }
-
-            // The hook sees the order's source, so it is read first.
             const existing = await provider.fetchOrder(orderId);
-
-            // HOOK: beforePayment — plugins can block payment (gate)
-            const payResult = await getPluginRegistry(req).runHook(
-                hooks.beforePayment,
-                { orderId, method: "MOBILE_READER" as TenderType },
-                { context: pluginContext(req, existing) },
-            );
-            if (!payResult.ok) {
-                res.status(400).json({ message: payResult.reason });
-                return;
-            }
-
-            const verified = await provider.confirmMobileReaderPayment(
-                orderId,
-                paymentId,
-            );
-            if (!verified) {
-                res.status(400).json({
-                    message: "Mobile reader payment could not be verified",
-                });
-                return;
-            }
-
-            const order = await provider.fetchOrder(orderId);
-            if (!order) {
+            if (!existing) {
                 res.status(404).json({ message: "Order not found" });
                 return;
             }
-            const requestDeviceId = resolveRequestDeviceId(
-                req,
-                order.source?.name ?? existing?.source?.name,
-            );
-            if (requestDeviceId) {
-                order.deviceId = requestDeviceId;
+            const result = await confirmReader({
+                provider,
+                existing,
+                paymentId,
+                deviceId: resolveRequestDeviceId(req, existing.source?.name),
+                beforePayment: () =>
+                    getPluginRegistry(req).runHook(
+                        hooks.beforePayment,
+                        { orderId, method: "MOBILE_READER" as TenderType },
+                        { context: pluginContext(req, existing) },
+                    ),
+            });
+            if (result.status !== 200) {
+                res.status(result.status).json({ message: result.message });
+                return;
             }
-            await syncOrderFromSquare(order, undefined, requestDeviceId);
+            const { order } = result;
+            if (!result.replay) {
+                emitPaymentStatusEvent({
+                    type: "payment_status",
+                    payload: {
+                        orderId,
+                        locationId: order.locationId,
+                        status: "COMPLETED",
+                        paymentMethod: "MOBILE_READER",
+                        paymentId,
+                    },
+                });
+                emitDatabaseEvent({
+                    type: "order_updated",
+                    payload: { orderId, locationId: order.locationId },
+                });
 
-            emitPaymentStatusEvent({
-                type: "payment_status",
-                payload: {
-                    orderId,
-                    locationId: order.locationId,
-                    status: "COMPLETED",
-                    paymentMethod: "MOBILE_READER",
-                    paymentId,
-                },
-            });
-            emitDatabaseEvent({
-                type: "order_updated",
-                payload: { orderId, locationId: order.locationId },
-            });
-
-            // EVENT: paymentCompleted — plugins react (non-blocking)
-            getPluginRegistry(req).emit(
-                events.paymentCompleted,
-                order,
-                "CARD",
-                pluginContext(req, order),
-            );
-
+                // EVENT: paymentCompleted — plugins react (non-blocking)
+                getPluginRegistry(req).emit(
+                    events.paymentCompleted,
+                    order,
+                    "CARD",
+                    pluginContext(req, order),
+                );
+            }
             res.status(200)
                 .header("Content-Type", "application/json")
                 .send(JSON.stringify(order, bigintReplacer));
