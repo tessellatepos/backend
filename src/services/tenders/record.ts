@@ -1,4 +1,4 @@
-import type { Tender } from "@tessellatepos/sdk";
+import type { ProviderId, Tender } from "@tessellatepos/sdk";
 
 /**
  * What the host stores on an order's tender for a plugin tender, next to the
@@ -11,6 +11,12 @@ export interface PluginTenderRecord {
     label: string;
     /** What `authorize` returned; `reverse` gets it back. */
     reference: string;
+    /**
+     * The provider that recorded this payment on its own books (Square), and
+     * its payment id. A refund goes to this provider even if the store has
+     * switched provider since. Absent for a tender the local provider settled.
+     */
+    providerPayment?: { provider: ProviderId; paymentId: string };
     /** Set once `reverse` succeeded. */
     reversedAt?: string;
 }

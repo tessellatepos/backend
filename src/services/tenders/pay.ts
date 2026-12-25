@@ -1,10 +1,18 @@
 import type { Request } from "express";
+import { randomUUID } from "node:crypto";
 import { Logger } from "tslog";
-import type { Order, Principal } from "@tessellatepos/sdk";
+import type { Money, Order, Principal } from "@tessellatepos/sdk";
 import { hooks } from "@tessellatepos/plugin-sdk/server";
 import { withRedisLock } from "@/gateway/createGuard";
 import { parseMoney } from "@tessellatepos/sdk";
 import { getOrderByAnyId, rowToOrder } from "@/services/db/orders";
+import { listLiveCheckouts } from "@/services/db/onlinePayments";
+import { getActiveProvider, getActiveProviderId } from "@/services/providers";
+import {
+    ExternalPaymentRejected,
+    type ExternalTender,
+    type PaymentProvider,
+} from "@/services/providers/types";
 import { completeOrderFromPayment } from "@/services/processors/completeOrder";
 import { pluginContext } from "@/utils/pluginContext";
 import type { TessellatePluginRegistry } from "@/utils/registry/plugin/pluginRegistry";
@@ -12,11 +20,20 @@ import type { RegisteredTender } from "./registry";
 import type { PluginTenderRecord } from "./record";
 import {
     claimCompensation,
+    claimToPay,
     describeReference,
+    findUnresolved,
+    getProviderSide,
+    providerIdempotencyKey,
+    providerReferenceId,
     recordAuthorized,
+    recordProviderPayment,
     recordUnrecorded,
+    takeOver,
     transition,
+    type Charge,
     type SettlementKey,
+    type SettlementRow,
 } from "./settlement";
 import { TENDER_TIMEOUT_MS, callWithTimeout } from "./timeout";
 
@@ -71,9 +88,10 @@ async function compensate(
     order: Order,
     key: SettlementKey,
     timeoutMs: number,
+    askedBy?: string,
 ): Promise<Compensation> {
     try {
-        if (!(await claimCompensation(key))) return "skipped";
+        if (!(await claimCompensation(key, askedBy))) return "skipped";
     } catch (error) {
         // Without the claim nothing may be reversed: another worker could
         // have committed this reference.
@@ -140,6 +158,110 @@ async function settleLateApproval(
     );
 }
 
+/** A provider that records a plugin tender's payment on its own books. */
+type ExternalProvider = PaymentProvider &
+    Required<
+        Pick<PaymentProvider, "checkExternalTender" | "payWithExternalTender">
+    >;
+
+const recordsExternalTenders = (
+    provider: PaymentProvider,
+): provider is ExternalProvider =>
+    typeof provider.payWithExternalTender === "function" &&
+    typeof provider.checkExternalTender === "function";
+
+/**
+ * Before the plugin is asked to charge anything: can the provider record this
+ * order's payment? A charge the provider would then refuse has to be
+ * reversed, so refusing now is better for everyone.
+ * @returns a refusal, or null when the order may go on
+ */
+async function preflightProvider(
+    provider: ExternalProvider,
+    row: NonNullable<Awaited<ReturnType<typeof getOrderByAnyId>>>,
+    total: Money,
+): Promise<PayWithTenderResult | null> {
+    if (!row.id) {
+        return refuse(
+            409,
+            "order_not_payable",
+            "This order is not held by the active provider",
+        );
+    }
+    if (row.invoicedAt) {
+        return refuse(
+            409,
+            "order_invoiced",
+            "An invoiced order is paid through its invoice: cancel the invoice first",
+        );
+    }
+    if ((await listLiveCheckouts(row.referenceId, new Date())).length > 0) {
+        return refuse(
+            409,
+            "payment_in_progress",
+            "A checkout for this order is in progress: wait for it to finish or expire",
+        );
+    }
+    try {
+        await provider.checkExternalTender(row.id, total);
+    } catch (error) {
+        if (error instanceof ExternalPaymentRejected) {
+            return refuse(409, "provider_rejected", error.message);
+        }
+        logger.error(
+            `Could not check order ${row.referenceId} with the provider before taking a tender`,
+            error,
+        );
+        return refuse(
+            502,
+            "provider_unavailable",
+            "The payment provider could not be reached, so nothing was charged",
+        );
+    }
+    return null;
+}
+
+/**
+ * The order is paid at the provider and the plugin holds the charge, but the
+ * order here could not be completed. Neither side may be undone on a guess:
+ * the settlement stays `paying` (with the payment id when it can be written),
+ * so it shows in the stale report and a retry finishes it from the payment.
+ */
+async function strandAfterProvider(
+    tender: RegisteredTender,
+    key: SettlementKey,
+    paymentId: string,
+    why: string,
+): Promise<PayWithTenderResult> {
+    const now = await getProviderSide(key).catch(() => null);
+    if (now?.state === "completed") {
+        // Another request finished it while this one was waiting.
+        return refuse(
+            409,
+            "order_not_payable",
+            "Only an open, unpaid order can be paid",
+        );
+    }
+    await recordProviderPayment(key, paymentId).catch((error) =>
+        logger.error("Could not note the provider payment", error),
+    );
+    logger.error(
+        `Order ${key.orderId} was paid at the provider (payment ${paymentId}) with tender "${tender.id}" reference ${describeReference(key.reference)} but ${why}; nothing was reversed, a retry finishes it`,
+    );
+    return refuse(
+        500,
+        "order_not_recorded",
+        `The payment was recorded and ${tender.label} was charged, but the order could not be completed here; try the same tender again to finish it, and do not take another payment for this order`,
+    );
+}
+
+const unresolvedRefusal = (tender: RegisteredTender): PayWithTenderResult =>
+    refuse(
+        502,
+        "provider_unresolved",
+        `${tender.label} was charged, but the payment provider did not confirm the payment. Try the same tender again to check it. Do not take another payment for this order`,
+    );
+
 /**
  * Takes payment for an open order with a plugin tender: the
  * `beforePayment` hook, the tender's `authorize` (bounded by a timeout, a
@@ -154,8 +276,20 @@ async function settleLateApproval(
 export async function payWithPluginTender(
     req: PayWithTenderRequest,
 ): Promise<PayWithTenderResult> {
-    const { orderId, tender, registry } = req;
+    const { tender, registry } = req;
     const timeoutMs = req.timeoutMs ?? TENDER_TIMEOUT_MS;
+    // The reference id, whichever id the till used: it keys the lock and the
+    // settlement, and the refund finds them by it. The provider's own order id
+    // is a different thing (`row.id`).
+    const orderId =
+        (await getOrderByAnyId(req.orderId))?.referenceId ?? req.orderId;
+    const provider = getActiveProvider();
+    const external = recordsExternalTenders(provider) ? provider : null;
+    // Captured now: the provider that takes the payment is the one that is
+    // refunded later, even if the active provider is switched mid-request.
+    const providerId = getActiveProviderId();
+    // Names this request on the settlement row it moves to `paying`.
+    const askToken = randomUUID();
 
     const locked = await withRedisLock(
         `tender-lock:${orderId}`,
@@ -176,6 +310,246 @@ export async function payWithPluginTender(
             if (!total) {
                 return refuse(409, "order_not_payable", "Order has no total");
             }
+            const charge = external
+                ? { provider: providerId, amount: total }
+                : undefined;
+
+            const keyFor = (reference: string): SettlementKey => ({
+                orderId,
+                tenderId: tender.id,
+                reference,
+            });
+            // Everything after the plugin approved `reference`. For a provider
+            // that records the payment, the row is claimed `paying` first
+            // (one conditional update; nothing is sent unless it won), then
+            // the provider is asked, then the order is completed. `resumed`:
+            // the row was already `paying` and this request took it over, so
+            // it may finish the payment but never reverse the plugin.
+            const finish = async (
+                reference: string,
+                resume?: SettlementRow,
+            ): Promise<PayWithTenderResult> => {
+                const key = keyFor(reference);
+                const record: PluginTenderRecord = {
+                    tenderId: tender.id,
+                    pluginName: tender.plugin,
+                    label: tender.label,
+                    reference,
+                };
+                let paymentId: string | undefined;
+                if (external) {
+                    if (!resume || resume.state === "authorized") {
+                        try {
+                            if (!(await claimToPay(key, askToken))) {
+                                return refuse(
+                                    409,
+                                    "settlement_unresolved",
+                                    `${tender.label} is being settled by another request; try again`,
+                                );
+                            }
+                        } catch (error) {
+                            return refuse(
+                                500,
+                                "settlement_unrecorded",
+                                await flagUnrecorded(
+                                    tender,
+                                    key,
+                                    error,
+                                    charge,
+                                ),
+                            );
+                        }
+                    }
+                    try {
+                        ({ paymentId } = await external.payWithExternalTender(
+                            row.id!,
+                            total,
+                            {
+                                type: tender.type as ExternalTender["type"],
+                                label: tender.label,
+                                reference,
+                                referenceId: providerReferenceId(key),
+                                knownPaymentId:
+                                    resume?.providerPaymentId ?? undefined,
+                                idempotencyKey: providerIdempotencyKey(
+                                    key,
+                                    "pay",
+                                ),
+                            },
+                        ));
+                    } catch (error) {
+                        // Only a refusal that proves nothing was sent, from
+                        // the request that claimed the row, may reverse.
+                        if (
+                            !(error instanceof ExternalPaymentRejected) ||
+                            resume?.state === "paying"
+                        ) {
+                            logger.error(
+                                `Provider gave no usable answer for order ${orderId} (tender "${tender.id}", reference ${describeReference(reference)}); the tender stays charged, the row stays paying`,
+                                error,
+                            );
+                            return unresolvedRefusal(tender);
+                        }
+                        const undone = await compensate(
+                            tender,
+                            order,
+                            key,
+                            timeoutMs,
+                            askToken,
+                        );
+                        if (undone === "skipped") {
+                            return refuse(
+                                409,
+                                "settlement_unresolved",
+                                `${tender.label} is being settled by another request; try again`,
+                            );
+                        }
+                        return undone === "ambiguous"
+                            ? refuse(
+                                  500,
+                                  "reversal_failed",
+                                  `The payment provider refused the payment and ${tender.label} could not be reversed (reference ${describeReference(reference)}); settle it by hand`,
+                              )
+                            : refuse(
+                                  409,
+                                  "provider_rejected",
+                                  `${error.message}; ${tender.label} was reversed`,
+                              );
+                    }
+                    record.providerPayment = {
+                        provider: providerId,
+                        paymentId,
+                    };
+                }
+
+                const complete = async () => {
+                    try {
+                        return await completeOrderFromPayment(
+                            orderId,
+                            {
+                                paymentId: reference,
+                                amount: total,
+                                deviceId: req.deviceId,
+                                settlement: key,
+                                providerPaymentId: paymentId,
+                                caller: req.caller,
+                                tender: {
+                                    type: tender.type,
+                                    fields: {
+                                        customerId: order.customerId ?? null,
+                                        paymentId: reference,
+                                        accountDetails: { status: "CAPTURED" },
+                                        pluginTender: record,
+                                    },
+                                },
+                            },
+                            registry,
+                        );
+                    } catch (error) {
+                        logger.error(
+                            `Completing order ${orderId} failed after tender "${tender.id}" authorized`,
+                            error,
+                        );
+                        return null;
+                    }
+                };
+                let completed = await complete();
+                // The provider already holds the payment, so a database hiccup
+                // is worth one more try before the order is parked for a person.
+                if (!completed && paymentId) completed = await complete();
+                if (completed?.outcome === "completed") {
+                    return { ok: true, order: completed.order };
+                }
+                if (paymentId) {
+                    // Never reverse the plugin while the provider holds the
+                    // payment: the money would be refunded on one side only.
+                    return strandAfterProvider(
+                        tender,
+                        key,
+                        paymentId,
+                        completed
+                            ? `the order here was ${completed.outcome}`
+                            : "saving the order here failed",
+                    );
+                }
+
+                const undone = await compensate(tender, order, key, timeoutMs);
+                if (undone === "skipped") {
+                    return refuse(
+                        409,
+                        "order_not_payable",
+                        "Only an open, unpaid order can be paid",
+                    );
+                }
+                if (undone === "ambiguous") {
+                    return refuse(
+                        500,
+                        "reversal_failed",
+                        `The order could not be completed and ${tender.label} could not be reversed (reference ${describeReference(reference)}); settle it by hand`,
+                    );
+                }
+                return refuse(
+                    completed ? 409 : 500,
+                    "payment_not_completed",
+                    `The order could not be completed; ${tender.label} was reversed`,
+                );
+            };
+
+            // A settlement a provider may hold a payment for, left by an
+            // earlier request, comes before anything else and whichever
+            // provider is active now.
+            const unresolved = await findUnresolved(orderId);
+            if (unresolved.length > 0) {
+                const [only] = unresolved;
+                const blocked = (why: string) =>
+                    refuse(
+                        409,
+                        "settlement_unresolved",
+                        `An earlier payment on this order is not settled (${why}); ask the owner to resolve it`,
+                    );
+                if (
+                    unresolved.length > 1 ||
+                    only.tenderId !== tender.id ||
+                    only.state === "compensating" ||
+                    only.state === "ambiguous"
+                ) {
+                    return blocked("it needs a person to look at it");
+                }
+                if (only.provider !== providerId || !external) {
+                    return blocked(
+                        `it was taken with ${only.provider}, which is not the active provider`,
+                    );
+                }
+                if (
+                    only.chargeAmount !== String(total.amount) ||
+                    only.chargeCurrency !== total.currency
+                ) {
+                    return blocked("the order total changed since");
+                }
+                if (only.state === "paying") {
+                    if (
+                        !(await takeOver(
+                            keyFor(only.reference),
+                            only.providerAskedBy,
+                            askToken,
+                        ))
+                    ) {
+                        return refuse(
+                            409,
+                            "payment_in_progress",
+                            "A payment for this order is already being taken",
+                        );
+                    }
+                }
+                // `authorized`: the provider was never asked, and the plugin
+                // already charged, so it is finished from the stored approval.
+                return finish(only.reference, only);
+            }
+
+            if (external) {
+                const refused = await preflightProvider(external, row, total);
+                if (refused) return refused;
+            }
 
             // HOOK: beforePayment — plugins can block payment (gate)
             const gate = await registry.runHook(
@@ -187,11 +561,6 @@ export async function payWithPluginTender(
                 return refuse(400, "payment_blocked", gate.reason);
             }
 
-            const keyFor = (reference: string): SettlementKey => ({
-                orderId,
-                tenderId: tender.id,
-                reference,
-            });
             const attempt = await callWithTimeout(
                 () =>
                     tender.authorize({
@@ -249,12 +618,14 @@ export async function payWithPluginTender(
             const key = keyFor(result.reference);
             let recorded: boolean;
             try {
-                recorded = await recordAuthorized(key);
+                // With the provider and the amount, so a later retry cannot
+                // settle the approval on another provider or at another price.
+                recorded = await recordAuthorized(key, charge);
             } catch (error) {
                 return refuse(
                     500,
                     "settlement_unrecorded",
-                    await flagUnrecorded(tender, key, error),
+                    await flagUnrecorded(tender, key, error, charge),
                 );
             }
             if (!recorded) {
@@ -268,65 +639,7 @@ export async function payWithPluginTender(
                     `${tender.label} returned a reference that is being reversed; try again`,
                 );
             }
-            const record: PluginTenderRecord = {
-                tenderId: tender.id,
-                pluginName: tender.plugin,
-                label: tender.label,
-                reference: result.reference,
-            };
-            let completed;
-            try {
-                completed = await completeOrderFromPayment(
-                    orderId,
-                    {
-                        paymentId: result.reference,
-                        amount: total,
-                        deviceId: req.deviceId,
-                        settlement: key,
-                        caller: req.caller,
-                        tender: {
-                            type: tender.type,
-                            fields: {
-                                customerId: order.customerId ?? null,
-                                paymentId: result.reference,
-                                accountDetails: { status: "CAPTURED" },
-                                pluginTender: record,
-                            },
-                        },
-                    },
-                    registry,
-                );
-            } catch (error) {
-                logger.error(
-                    `Completing order ${orderId} failed after tender "${tender.id}" authorized`,
-                    error,
-                );
-                completed = null;
-            }
-            if (completed?.outcome === "completed") {
-                return { ok: true, order: completed.order };
-            }
-
-            const undone = await compensate(tender, order, key, timeoutMs);
-            if (undone === "skipped") {
-                return refuse(
-                    409,
-                    "order_not_payable",
-                    "Only an open, unpaid order can be paid",
-                );
-            }
-            if (undone === "ambiguous") {
-                return refuse(
-                    500,
-                    "reversal_failed",
-                    `The order could not be completed and ${tender.label} could not be reversed (reference ${describeReference(result.reference)}); settle it by hand`,
-                );
-            }
-            return refuse(
-                completed ? 409 : 500,
-                "payment_not_completed",
-                `The order could not be completed; ${tender.label} was reversed`,
-            );
+            return finish(result.reference);
         },
     );
     if (!locked) {
@@ -350,11 +663,12 @@ async function flagUnrecorded(
     tender: RegisteredTender,
     key: SettlementKey,
     cause: unknown,
+    charge?: Charge,
 ): Promise<string> {
     const what = `tender "${tender.id}" approved order ${key.orderId} with reference ${describeReference(key.reference)}`;
     logger.error(`Could not record that ${what}`, cause);
     try {
-        await recordUnrecorded(key);
+        await recordUnrecorded(key, charge);
     } catch (error) {
         logger.error(
             `Could not write a reconciliation row either; ${what}: settle it by hand`,

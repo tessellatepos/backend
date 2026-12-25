@@ -148,12 +148,12 @@ describe("plugin tenders: reversal, reports and provider support", () => {
             await setActiveProvider("local");
         });
 
-        it("lists no tenders when the active provider refuses them, with only orders:write", async () => {
+        it("lists the tenders on Square, with only orders:write (see pluginTendersSquare.test.ts)", async () => {
             h.scopes = ["orders:write"];
             await setActiveProvider("square");
             const res = await h.call("GET", "/orders/tenders");
             assert.equal(res.status, 200);
-            assert.deepEqual(res.body.tenders, []);
+            assert.equal(res.body.tenders.length, 1);
         });
 
         it("lists them again after switching back to the local provider", async () => {
@@ -163,12 +163,13 @@ describe("plugin tenders: reversal, reports and provider support", () => {
             assert.equal(res.body.tenders.length, 1);
         });
 
-        it("still refuses to pay with 409 tenders_unsupported on Square", async () => {
+        it("charges nothing on Square when Square cannot be reached to check the order", async () => {
+            // Not connected to Square, so the check before the charge fails.
             const id = await h.createOrder();
             await setActiveProvider("square");
             const res = await h.pay(id);
-            assert.equal(res.status, 409);
-            assert.equal(res.body.code, "tenders_unsupported");
+            assert.equal(res.status, 502);
+            assert.equal(res.body.code, "provider_unavailable");
             assert.equal(h.authorizeCalls.length, 0);
         });
     });

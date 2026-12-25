@@ -17,6 +17,7 @@ import { openUnpaidOrder } from "@/services/db/orders";
 import { listLiveCheckouts } from "@/services/db/onlinePayments";
 import { withRedisLock } from "@/gateway/createGuard";
 import { getActiveProvider } from "@/services/providers";
+import { cancelUnlessUnsettled } from "@/services/tenders/cancelGuard";
 import { getRedisClient } from "@/services/redis";
 import { orderExpiryMs } from "@/gateway/lifecycleConfig";
 import type { TessellatePluginRegistry } from "@/utils/registry/plugin/pluginRegistry";
@@ -108,13 +109,33 @@ export async function expireStaleOrders(
                     // the page was read.
                     const locked = await withRedisLock(
                         `gw:checkout-lock:${row.referenceId}`,
-                        async () =>
-                            (await listLiveCheckouts(row.referenceId, now()))
-                                .length > 0
-                                ? null
-                                : provider.cancelOrder(
-                                      row.id ?? row.referenceId,
-                                  ),
+                        async () => {
+                            if (
+                                (
+                                    await listLiveCheckouts(
+                                        row.referenceId,
+                                        now(),
+                                    )
+                                ).length > 0
+                            ) {
+                                return null;
+                            }
+                            const guarded = await cancelUnlessUnsettled(
+                                row.referenceId,
+                                () =>
+                                    provider.cancelOrder(
+                                        row.id ?? row.referenceId,
+                                    ),
+                            );
+                            if (guarded.status === "unresolved") {
+                                logger.warn(
+                                    `Not expiring order ${row.referenceId}: a payment on it is not settled`,
+                                );
+                            }
+                            return guarded.status === "done"
+                                ? guarded.value
+                                : null;
+                        },
                     );
                     const order = locked?.value;
                     if (order) {

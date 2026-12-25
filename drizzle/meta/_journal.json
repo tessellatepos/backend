@@ -155,6 +155,13 @@
       "when": 1797308199903,
       "tag": "0021_tender_settlements",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1798151877483,
+      "tag": "0022_tender_settlement_provider",
+      "breakpoints": true
     }
   ]
 }

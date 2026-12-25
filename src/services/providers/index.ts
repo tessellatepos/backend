@@ -28,7 +28,9 @@ export const providerInfo: Record<ProviderId, ProviderInfo> = {
         requiresTerminalDevice: true,
         canManageStorefronts: false,
         canManageCatalog: false,
-        canPayWithPluginTenders: false,
+        // Only while the provider can record the payment, or an order paid
+        // with a tender would stay open on Square.
+        canPayWithPluginTenders: Boolean(squareProvider.payWithExternalTender),
     },
     local: {
         id: "local",
@@ -58,6 +60,16 @@ let activeId: ProviderId =
 export async function initActiveProvider(): Promise<void> {
     const stored = await getStoredProvider();
     if (stored && isProviderId(stored)) activeId = stored;
+}
+
+/**
+ * A provider by id, whether or not it is the active one. A refund goes to the
+ * provider that took the payment, which is not always the one in use now.
+ * @param id the provider's id
+ * @returns that provider
+ */
+export function getProviderById(id: ProviderId): ActiveProvider {
+    return providers[id];
 }
 
 /** @returns the id of the provider currently in use */
