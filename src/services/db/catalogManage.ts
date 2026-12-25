@@ -11,12 +11,13 @@ import {
     sql,
     type SQL,
 } from "drizzle-orm";
-import { stripBigints } from "@tessellatepos/sdk";
+import { stripBigints, type Serialized } from "@tessellatepos/sdk";
 import type {
     CatalogFieldError,
     Item,
     ItemCategoryInput,
     ItemQuery,
+    ItemVariation,
 } from "@tessellatepos/sdk";
 import { drizzleDB } from "@/services/db/postgres";
 import {
@@ -98,14 +99,21 @@ function escapeLike(text: string): string {
     return text.replace(/[\\%_]/g, "\\$&");
 }
 
+export type ApiItem = Omit<Serialized<Item>, "variations"> & {
+    variations: Serialized<ItemVariation>[];
+};
+
 /**
  * Converts an Item for the wire: money as digit strings and each variation
  * carrying its own `id` (ItemVariation.itemId is the variation's id).
  * @param item the item as read from Postgres
  * @returns the JSON-safe item
  */
-export function toApiItem(item: Item): Item {
-    const plain = stripBigints(item) as Item;
+export function toApiItem(item: Item): ApiItem {
+    const plain = stripBigints(item);
+    if (!plain) {
+        throw new Error("Expected item to serialize to an object");
+    }
     return {
         ...plain,
         variations: (plain.variations ?? []).map((v) => ({
