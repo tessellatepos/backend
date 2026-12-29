@@ -23,6 +23,7 @@ import {
     transition,
     type SettlementKey,
 } from "@/services/tenders/settlement";
+import { refundSettling } from "@/services/tenders/reverse";
 import { FakeSquare, type FakePayment } from "@/test/fakeSquare";
 import { LOC, useTenderHarness } from "@/test/tenderHarness";
 
@@ -39,6 +40,8 @@ describe("plugin tenders on Square: one owner per charge", () => {
     const square = new FakeSquare();
     let counter = 0;
     externalTenderRetry.backoffMs = 1;
+    refundSettling.waitMs = 50;
+    refundSettling.pollMs = 5;
 
     beforeEach(async () => {
         square.reset();
@@ -986,6 +989,94 @@ describe("plugin tenders on Square: one owner per charge", () => {
                 (await rows(ref))[0].providerRefundStatus,
                 "COMPLETED",
             );
+        });
+
+        /** Answers each read of a refund with the next status in the list. */
+        const readsOfRefund = (statuses: (string | Error | null)[]) =>
+            mock.method(
+                squareClient.refunds,
+                "get",
+                async (req: { refundId: string }) => {
+                    assert.equal(req.refundId, "REF-2");
+                    const next = statuses.length ? statuses.shift() : "PENDING";
+                    if (next instanceof Error) throw next;
+                    return {
+                        refund: { id: req.refundId, status: next ?? undefined },
+                    };
+                },
+            );
+
+        it("a PENDING refund that completes moments later finishes in one request", async () => {
+            const { ref } = await seed();
+            assert.equal((await h.pay(ref)).status, 200);
+            square.refundStatuses = ["PENDING"];
+            readsOfRefund(["PENDING", "COMPLETED"]);
+
+            const res = await h.cancel(ref);
+
+            assert.equal(res.status, 200, JSON.stringify(res.body));
+            assert.equal((await getOrderById(ref))?.state, "CANCELED");
+            assert.equal(square.refundCalls.length, 1);
+            assert.equal(h.reversed.length, 1);
+            const [row] = await rows(ref);
+            assert.equal(row.providerRefundId, "REF-2");
+            assert.equal(row.providerRefundStatus, "COMPLETED");
+        });
+
+        it("a PENDING refund that is then REJECTED is stored as failed", async () => {
+            const { ref } = await seed();
+            assert.equal((await h.pay(ref)).status, 200);
+            square.refundStatuses = ["PENDING"];
+            readsOfRefund(["REJECTED"]);
+
+            const res = await h.cancel(ref);
+
+            assert.equal(res.status, 502);
+            assert.equal(res.body.code, "provider_refund_failed");
+            assert.equal((await getOrderById(ref))?.state, "COMPLETED");
+            assert.equal((await rows(ref))[0].providerRefundStatus, "REJECTED");
+        });
+
+        it("a refund that cannot be read again stays pending, not failed", async () => {
+            const { ref } = await seed();
+            assert.equal((await h.pay(ref)).status, 200);
+            square.refundStatuses = ["PENDING"];
+            const reads = readsOfRefund([new Error("unreachable")]);
+
+            const res = await h.cancel(ref);
+
+            assert.equal(res.body.code, "provider_refund_pending");
+            assert.equal(reads.mock.callCount(), 1);
+            assert.equal((await rows(ref))[0].providerRefundStatus, "PENDING");
+        });
+
+        it("a read without a status keeps the one already known", async () => {
+            const { ref } = await seed();
+            assert.equal((await h.pay(ref)).status, 200);
+            square.refundStatuses = ["PENDING"];
+            readsOfRefund(Array(50).fill(null));
+
+            const res = await h.cancel(ref);
+
+            assert.equal(res.body.code, "provider_refund_pending");
+            assert.equal((await rows(ref))[0].providerRefundStatus, "PENDING");
+        });
+
+        it("a read that hangs cannot hold the order past the limit", async () => {
+            const { ref } = await seed();
+            assert.equal((await h.pay(ref)).status, 200);
+            square.refundStatuses = ["PENDING"];
+            mock.method(squareClient.refunds, "get", async () => {
+                await pause(1_500);
+                return { refund: { id: "REF-2", status: "COMPLETED" } };
+            });
+            const started = Date.now();
+
+            const res = await h.cancel(ref);
+
+            assert.equal(res.body.code, "provider_refund_pending");
+            assert.ok(Date.now() - started < 1_000, "gave up at the limit");
+            assert.equal((await rows(ref))[0].providerRefundStatus, "PENDING");
         });
 
         it("a refund that comes back without a status is not success", async () => {
