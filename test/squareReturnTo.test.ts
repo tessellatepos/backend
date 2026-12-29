@@ -123,6 +123,25 @@ describe("Square OAuth return path", () => {
         }
     });
 
+    // Square refuses a call with 403 INSUFFICIENT_SCOPES when the seller was
+    // never asked for its permission. Names from Square's permissions page:
+    // https://developer.squareup.com/docs/oauth-api/square-permissions
+    it("asks for every permission the backend's Square calls need", async () => {
+        const { url } = await authorize();
+        const asked = new URL(url).searchParams.get("scope")?.split(" ") ?? [];
+        const needed = {
+            catalog: ["ITEMS_READ"],
+            customers: ["CUSTOMERS_READ", "CUSTOMERS_WRITE"],
+            devices: ["DEVICE_CREDENTIAL_MANAGEMENT"],
+            invoices: ["INVOICES_READ", "INVOICES_WRITE"],
+            locations: ["MERCHANT_PROFILE_READ"],
+            mobileReader: ["PAYMENTS_WRITE_IN_PERSON"],
+            orders: ["ORDERS_READ", "ORDERS_WRITE"],
+            payments: ["PAYMENTS_READ", "PAYMENTS_WRITE"],
+        };
+        assert.deepEqual(asked.toSorted(), Object.values(needed).flat().sort());
+    });
+
     it("falls back to /settings for an unknown state or a missing code", async () => {
         for (const query of [
             "code=abc&state=unknown",
