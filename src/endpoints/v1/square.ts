@@ -13,6 +13,7 @@ import {
     revokeTokens,
 } from "@/services/squareOauth";
 import { getConfigDeviceByID } from "@/services/db/configDevice";
+import { getLocationById } from "@/services/db/locations";
 import { updateCatalogInCache } from "@/services/catalogSync";
 import { squareProvider } from "@/services/providers/square";
 import { requireScope } from "@/middleware/authenticate";
@@ -200,9 +201,15 @@ squareRouter.post(
                 return;
             }
 
+            // The mobile SDK reports a placeholder USD store in sandbox, so
+            // the app needs the currency Square's Locations API gave us. Null
+            // until the location has been synced.
+            const location = await getLocationById(locationId);
+
             res.status(200).json({
                 accessToken: token.accessToken,
                 locationId,
+                currency: location?.currency ?? null,
                 expiresAt: token.expiresAt,
                 environment: token.environment,
             });
