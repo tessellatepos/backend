@@ -43,6 +43,13 @@ const refuse = (
 const FINAL_FAILURES = ["FAILED", "REJECTED"];
 
 /**
+ * How long a new provider refund is watched before the caller is told it is
+ * pending. Square answers `PENDING` and completes the refund moments later.
+ * Kept short because the order lock is held meanwhile. Tests shorten it.
+ */
+export const refundSettling = { waitMs: 4_000, pollMs: 400 };
+
+/**
  * Before the plugin is reversed: the provider payment must be there to refund
  * and untouched. A payment refunded elsewhere (the Square dashboard) would
  * make our refund fail after the tab was already credited.
@@ -84,12 +91,45 @@ async function checkRefundable(
 }
 
 /**
+ * Reads a refund by id until it is final or `refundSettling.waitMs` is up. A
+ * read that fails ends the wait: the refund exists, so it is still pending,
+ * not failed.
+ * @param read reads the refund's current status
+ * @param status the status known so far
+ * @returns the last status read
+ */
+async function settleRefund(
+    read: () => Promise<{ status: string | null }>,
+    status: string | null,
+): Promise<string | null> {
+    const deadline = Date.now() + refundSettling.waitMs;
+    let last = status;
+    while (
+        last !== "COMPLETED" &&
+        !FINAL_FAILURES.includes(last ?? "") &&
+        Date.now() < deadline
+    ) {
+        await new Promise((resolve) =>
+            setTimeout(resolve, refundSettling.pollMs),
+        );
+        try {
+            last = (await read()).status;
+        } catch (error) {
+            logger.warn("Could not read a pending refund", error);
+            break;
+        }
+    }
+    return last;
+}
+
+/**
  * Refunds a tender's payment at the provider that took it. The provider is
  * the one named on the tender, not the active one: a store that switched
  * provider since still owes its customer the refund. Only a `COMPLETED`
  * refund finishes the cancel: the refund id and status are stored, a pending
- * refund is read again by id (never created twice), and a failed one makes
- * the next attempt a new request.
+ * refund is watched for a few seconds and then read again by id on the next
+ * attempt (never created twice), and a failed one makes the next attempt a
+ * new request.
  * @returns a refusal when the refund is not done, null when it is done
  *  or there was nothing to refund
  */
@@ -144,6 +184,14 @@ async function refundAtProvider(
             );
             status = made.status;
             await recordProviderRefund(key, made.refundId, status);
+            const read = provider.getExternalRefund;
+            const settled = read
+                ? await settleRefund(() => read(made.refundId), status)
+                : status;
+            if (settled !== status) {
+                status = settled;
+                await recordProviderRefund(key, made.refundId, status);
+            }
         }
         if (status === "COMPLETED") return null;
         logger.error(
