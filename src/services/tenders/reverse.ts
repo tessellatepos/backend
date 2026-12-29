@@ -91,9 +91,9 @@ async function checkRefundable(
 }
 
 /**
- * Reads a refund by id until it is final or `refundSettling.waitMs` is up. A
- * read that fails ends the wait: the refund exists, so it is still pending,
- * not failed.
+ * Reads a refund by id until it is final or `refundSettling.waitMs` is up,
+ * including the time a slow read takes. A read that fails, or runs past the
+ * limit, ends the wait: the refund exists, so it is still pending, not failed.
  * @param read reads the refund's current status
  * @param status the status known so far
  * @returns the last status read
@@ -102,22 +102,27 @@ async function settleRefund(
     read: () => Promise<{ status: string | null }>,
     status: string | null,
 ): Promise<string | null> {
-    const deadline = Date.now() + refundSettling.waitMs;
+    const { waitMs, pollMs } = refundSettling;
+    const deadline = Date.now() + waitMs;
     let last = status;
     while (
         last !== "COMPLETED" &&
         !FINAL_FAILURES.includes(last ?? "") &&
-        Date.now() < deadline
+        Date.now() + pollMs < deadline
     ) {
-        await new Promise((resolve) =>
-            setTimeout(resolve, refundSettling.pollMs),
+        await new Promise((resolve) => setTimeout(resolve, pollMs));
+        const done = await callWithTimeout(
+            read,
+            Math.max(1, deadline - Date.now()),
         );
-        try {
-            last = (await read()).status;
-        } catch (error) {
-            logger.warn("Could not read a pending refund", error);
+        if (done.status !== "ok") {
+            logger.warn(
+                "Could not read a pending refund",
+                done.status === "error" ? done.error : "no answer in time",
+            );
             break;
         }
+        last = done.value.status ?? last;
     }
     return last;
 }
