@@ -17,7 +17,7 @@ Images are published to `ghcr.io/tessellatepos/backend`.
 
 | Tag                           | What it is                        |
 | ----------------------------- | --------------------------------- |
-| A version, e.g. `0.0.3-alpha` | One release. Use this for a store |
+| A version, e.g. `0.0.4-alpha` | One release. Use this for a store |
 | `latest`                      | The newest release                |
 | `nightly`                     | The newest build of `main`        |
 
