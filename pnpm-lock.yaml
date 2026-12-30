@@ -12,11 +12,11 @@ importers:
         specifier: ^1.12.0
         version: 1.12.0
       '@tessellatepos/plugin-sdk':
-        specifier: 0.0.3-alpha
-        version: 0.0.3-alpha(typescript@5.9.3)(zod@4.6.7)
+        specifier: 0.0.4-alpha
+        version: 0.0.4-alpha(typescript@5.9.3)(zod@4.6.7)
       '@tessellatepos/sdk':
-        specifier: 0.0.3-alpha
-        version: 0.0.3-alpha
+        specifier: 0.0.4-alpha
+        version: 0.0.4-alpha
       '@types/express':
         specifier: ^5.0.6
         version: 5.0.6
@@ -856,8 +856,8 @@ packages:
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
 
-  '@tessellatepos/plugin-sdk@0.0.3-alpha':
-    resolution: {integrity: sha512-Wk8sQHp9mfkqlmYCparMx9I8QrX41vdy4gTj9lVO5B0JYf5uK6MJgPDiLdTCWvLCDHUDPKEANurIwFc3i0MykQ==}
+  '@tessellatepos/plugin-sdk@0.0.4-alpha':
+    resolution: {integrity: sha512-WRLo4R/C8zusDQQsBR5C+nd1jjjJW2vPR6V2lm5JDDEeV8MLFd/6/gXpLNxTS6lJFvzKywo5qkH3pnZAMyNQIQ==}
     hasBin: true
     peerDependencies:
       react: ^19.2.0
@@ -871,8 +871,8 @@ packages:
       zod:
         optional: true
 
-  '@tessellatepos/sdk@0.0.3-alpha':
-    resolution: {integrity: sha512-lgbuajTvKLz4WOOPXA+7wV8FBCK6KVLPO+SWdmsXnjqtP8K07zLVzbN3Sx/T0LB5I8nDA3dr3+pu94bsXf6aYg==}
+  '@tessellatepos/sdk@0.0.4-alpha':
+    resolution: {integrity: sha512-WpDhnD2yZKIPQdbMg7nWWQ1JEaO/9MCeWjgZ+Wwe2L1On67nlNnZ9GW+qkVlvjw9cSnMRlLxGt8KPDRHUi02bQ==}
 
   '@tsconfig/node-ts@23.6.4':
     resolution: {integrity: sha512-37BMJvNQZ+vTgd1xG2TGBkJ6ENeT4eO4Wh2CHrnn0IwH7ybLFCzh4Uc//kc7UIvqiRac4uGdIc1meKOjMSlKzw==}
@@ -2873,16 +2873,16 @@ snapshots:
 
   '@standard-schema/spec@1.1.0': {}
 
-  '@tessellatepos/plugin-sdk@0.0.3-alpha(typescript@5.9.3)(zod@4.6.7)':
+  '@tessellatepos/plugin-sdk@0.0.4-alpha(typescript@5.9.3)(zod@4.6.7)':
     dependencies:
-      '@tessellatepos/sdk': 0.0.3-alpha
+      '@tessellatepos/sdk': 0.0.4-alpha
       openapi-typescript: 7.13.0(typescript@5.9.3)
     optionalDependencies:
       zod: 4.6.7
     transitivePeerDependencies:
       - typescript
 
-  '@tessellatepos/sdk@0.0.3-alpha': {}
+  '@tessellatepos/sdk@0.0.4-alpha': {}
 
   '@tsconfig/node-ts@23.6.4': {}
 
